@@ -73,38 +73,44 @@ private fun ChuckApp(context: Context) {
     var oilCapacity by remember { mutableStateOf(prefs.getString("oil_capacity_$vinValue", "") ?: "") }
     var wixFilter by remember { mutableStateOf(prefs.getString("oil_wix_$vinValue", "") ?: "") }
     var oilSpec by remember { mutableStateOf(prefs.getString("oil_spec_$vinValue", "") ?: "") }
+    var oilType by remember { mutableStateOf(prefs.getString("oil_type_$vinValue", "") ?: "") }
+    var oilInterval by remember { mutableStateOf(prefs.getString("oil_interval_$vinValue", "") ?: "") }
+    var selectedPanel by remember { mutableStateOf("vehicle") }
     fun loadOilReference(vin: String) {
         val savedViscosity = prefs.getString("oil_viscosity_$vin", "") ?: ""
         val savedCapacity = prefs.getString("oil_capacity_$vin", "") ?: ""
         val savedWix = prefs.getString("oil_wix_$vin", "") ?: ""
         val savedSpec = prefs.getString("oil_spec_$vin", "") ?: ""
-
-        // Verified factory reference for the 2012 Chrysler 200 3.6L V6.
-        // Owner's guide: SAE 5W-30, 6 US qt (5.6 L) with filter, MS-6395.
-        // Canadian WIX fitment listing: 57526.
+        val savedType = prefs.getString("oil_type_$vin", "") ?: ""
+        val savedInterval = prefs.getString("oil_interval_$vin", "") ?: ""
         val vehicle = (vehicleSummary + " " + VinTools.summary(vin)).uppercase()
-        val is2012Chrysler200V6 = vehicle.contains("2012 CHRYSLER 200") &&
+        // 2011 Grand Caravan 3.6L factory guide: SAE 5W-30, 6 US qt / 5.6 L with filter,
+        // API-certified oil meeting Chrysler MS-6395. WIX catalog fitment: 57526.
+        val is2011Caravan = vehicle.contains("2011 DODGE GRAND CARAVAN") &&
             (vehicle.contains("3.6 L") || vehicle.contains("3.6L"))
-        val defaultViscosity = if (is2012Chrysler200V6) "SAE 5W-30" else ""
-        val defaultCapacity = if (is2012Chrysler200V6) "6 US qt (5.6 L) with filter" else ""
-        val defaultWix = if (is2012Chrysler200V6) "WIX 57526" else ""
-        val defaultSpec = if (is2012Chrysler200V6) "Chrysler MS-6395" else ""
-
+        val is2012Chrysler200 = vehicle.contains("2012 CHRYSLER 200") &&
+            (vehicle.contains("3.6 L") || vehicle.contains("3.6L"))
+        val supported = is2011Caravan || is2012Chrysler200
+        val defaultViscosity = if (supported) "SAE 5W-30" else ""
+        val defaultCapacity = if (supported) "6 US qt (5.6 L), with filter" else ""
+        val defaultWix = if (supported) "WIX 57526" else ""
+        val defaultSpec = if (supported) "Chrysler MS-6395" else ""
+        val defaultType = if (supported) "API-certified engine oil meeting Chrysler MS-6395" else ""
+        val defaultInterval = if (is2011Caravan) "Follow the vehicle Oil Change Indicator; see owner's guide" else ""
         oilViscosity = savedViscosity.ifBlank { defaultViscosity }
         oilCapacity = savedCapacity.ifBlank { defaultCapacity }
         wixFilter = savedWix.ifBlank { defaultWix }
         oilSpec = savedSpec.ifBlank { defaultSpec }
-
-        if (is2012Chrysler200V6 &&
-            (savedViscosity.isBlank() || savedCapacity.isBlank() || savedWix.isBlank() || savedSpec.isBlank())
-        ) {
-            prefs.edit()
-                .putString("oil_viscosity_$vin", oilViscosity)
-                .putString("oil_capacity_$vin", oilCapacity)
-                .putString("oil_wix_$vin", wixFilter)
-                .putString("oil_spec_$vin", oilSpec)
-                .apply()
-        }
+        oilType = savedType.ifBlank { defaultType }
+        oilInterval = savedInterval.ifBlank { defaultInterval }
+        if (supported) prefs.edit()
+            .putString("oil_viscosity_$vin", oilViscosity)
+            .putString("oil_capacity_$vin", oilCapacity)
+            .putString("oil_wix_$vin", wixFilter)
+            .putString("oil_spec_$vin", oilSpec)
+            .putString("oil_type_$vin", oilType)
+            .putString("oil_interval_$vin", oilInterval)
+            .apply()
     }
     LaunchedEffect(vinValue, vehicleSummary) {
         if (vinValue.isNotBlank()) loadOilReference(vinValue)
@@ -115,6 +121,8 @@ private fun ChuckApp(context: Context) {
             .putString("oil_capacity_$vinValue", oilCapacity.trim())
             .putString("oil_wix_$vinValue", wixFilter.trim())
             .putString("oil_spec_$vinValue", oilSpec.trim())
+            .putString("oil_type_$vinValue", oilType.trim())
+            .putString("oil_interval_$vinValue", oilInterval.trim())
             .apply()
         showOilEditor = false
     }
@@ -169,314 +177,236 @@ private fun ChuckApp(context: Context) {
         background = Ink, surface = Panel, primary = Accent,
         onBackground = Color.White, onSurface = Color.White
     )) {
-        Column(
-            Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Column(Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("CHUCK", fontSize = 27.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text("A better way to find the cause.", color = Muted, fontSize = 13.sp)
+                    Text("CHUK", fontSize = 27.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("A better way to find the cause.", color = Muted, fontSize = 12.sp)
                 }
-                IconButton(onClick = { showInfoDialog = true }) {
-                    Text("ⓘ", color = Accent, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                IconButton(onClick = { showInfoDialog = true }) { Text("ⓘ", color = Accent, fontSize = 25.sp) }
+            }
+            Surface(color = if (adapterConnected) Color(0xFF173D35) else Color(0xFF493A22), shape = RoundedCornerShape(18.dp)) {
+                Text(if (adapterConnected) "● ADAPTER CONNECTED" else "● $adapterStatus",
+                    color = if (adapterConnected) Accent else Color(0xFFFFD18A),
+                    fontSize = 10.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(enabled = !adapterBusy, onClick = {
+                    adapterBusy = true; adapterConnected = false; adapterStatus = "CONNECTING"
+                    adapterDetails = "Checking adapter connection…"
+                    thread(name = "ChuckElmConnect") {
+                        val result = WifiElm327.connectAndIdentify(context)
+                        Handler(Looper.getMainLooper()).post {
+                            adapterBusy = false; adapterConnected = result.success
+                            adapterStatus = if (result.success) "CONNECTED" else "CONNECTION FAILED"
+                            adapterDetails = result.message
+                        }
+                    }
+                }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) {
+                    Text(if (adapterBusy) "CONNECT…" else "CONNECT", fontSize = 10.sp)
                 }
-
-            }
-            Surface(color = if (adapterConnected) Color(0xFF173D35) else Color(0xFF493A22), shape = RoundedCornerShape(20.dp)) {
-                Text(if (adapterConnected) "●  ADAPTER CONNECTED" else "●  $adapterStatus", color = if (adapterConnected) Accent else Color(0xFFFFD18A), fontSize = 10.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    enabled = !adapterBusy,
-                    onClick = {
-                        adapterBusy = true
-                        adapterConnected = false
-                        adapterStatus = "CONNECTING"
-                        adapterDetails = "Checking adapter connection…"
-                        thread(name = "ChuckElmConnect") {
-                            val result = WifiElm327.connectAndIdentify(context)
-                            Handler(Looper.getMainLooper()).post {
-                                adapterBusy = false
-                                adapterConnected = result.success
-                                adapterStatus = if (result.success) "CONNECTED" else "CONNECTION FAILED"
-                                adapterDetails = result.message
+                OutlinedButton(enabled = adapterConnected && !vinBusy, onClick = {
+                    vinBusy = true; vinStatus = "Requesting VIN from vehicle ECU…"
+                    thread(name = "ChuckReadVin") {
+                        val result = WifiElm327.readVin(context)
+                        Handler(Looper.getMainLooper()).post {
+                            vinBusy = false
+                            if (VinTools.isValidVin(result.vin)) {
+                                vinValue = result.vin; vinSource = "ECU • VERIFIED"
+                                prefs.edit().putString("vin", result.vin).apply()
+                                lookupVehicleDetails(result.vin)
                             }
+                            vinStatus = result.message
                         }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Text(if (adapterBusy) "CONNECTING…" else "CONNECT") }
-
-                OutlinedButton(
-                    enabled = adapterConnected && !vinBusy,
-                    onClick = {
-                        vinBusy = true
-                        vinStatus = "Requesting VIN from the vehicle ECU…"
-                        thread(name = "ChuckReadVin") {
-                            val result = WifiElm327.readVin(context)
-                            Handler(Looper.getMainLooper()).post {
-                                vinBusy = false
-                                if (VinTools.isValidVin(result.vin)) {
-                                    vinValue = result.vin
-                                    vinSource = "ECU • VERIFIED THIS SESSION"
-                                    prefs.edit().putString("vin", result.vin).apply()
-                                    lookupVehicleDetails(result.vin)
-                                }
-                                vinStatus = result.message
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Text(if (vinBusy) "READING…" else "READ VIN") }
+                    }
+                }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) {
+                    Text(if (vinBusy) "READING…" else "READ VIN", fontSize = 10.sp)
+                }
+                OutlinedButton(onClick = { scannerLauncher.launch(Intent(context, VinScannerActivity::class.java)) },
+                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) {
+                    Text("VIN CAMERA", fontSize = 10.sp)
+                }
             }
-            Text(adapterDetails, color = if (adapterConnected) Accent else Muted, fontSize = 11.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(enabled = adapterConnected, onClick = {
+                    selectedPanel = "live"
+                    liveRunning = !liveRunning
+                    liveStatus = if (!liveRunning) "Live data stopped." else "Starting repeated ECU readings…"
+                }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) {
+                    Text(if (liveRunning) "STOP LIVE" else "LIVE DATA", fontSize = 10.sp)
+                }
+                OutlinedButton(enabled = adapterConnected && !codeBusy, onClick = {
+                    selectedPanel = "codes"; codeBusy = true; codeResultOk = false
+                    storedCodes = emptyList(); codeStatus = "STARTING • Requesting ECU Mode 03 response…"
+                    thread(name = "ChuckReadCodes") {
+                        val result = try { WifiElm327.readStoredCodes(context) }
+                        catch (e: Exception) { ElmTroubleCodeResult(false, "SCAN ERROR • ${e.message ?: "Unexpected communication error"}") }
+                        Handler(Looper.getMainLooper()).post {
+                            codeBusy = false; codeResultOk = result.success; storedCodes = result.codes
+                            codeStatus = (if (result.success) "COMPLETE • " else "FAILED • ") + result.message
+                        }
+                    }
+                }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) {
+                    Text(if (codeBusy) "SCANNING…" else "READ CODES", fontSize = 10.sp)
+                }
+                OutlinedButton(onClick = { selectedPanel = "oil" }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) {
+                    Text("OIL SPECS", fontSize = 10.sp)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { selectedPanel = "symptoms" }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) {
+                    Text("SYMPTOMS", fontSize = 10.sp)
+                }
+                OutlinedButton(enabled = vinValue.isNotBlank(), onClick = {
+                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("VIN", vinValue))
+                }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) { Text("COPY VIN", fontSize = 10.sp) }
+                OutlinedButton(enabled = vinValue.isNotBlank(), onClick = { showClearInfoConfirm = true },
+                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) { Text("CLEAR INFO", fontSize = 10.sp) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { showOilEditor = true }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) {
+                    Text("EDIT OIL DATA", fontSize = 10.sp)
+                }
+                OutlinedButton(onClick = {
+                    val info = "Vehicle: ${vehicleSummary.ifBlank { VinTools.summary(vinValue) }}\nVIN: $vinValue\nViscosity: $oilViscosity\nCapacity: $oilCapacity\nWIX: $wixFilter\nOil type: $oilType\nSpecification: $oilSpec\nInterval: $oilInterval"
+                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("CHUK oil reference", info))
+                }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) { Text("COPY OIL INFO", fontSize = 10.sp) }
+                OutlinedButton(onClick = { context.startActivity(Intent(context, DeviceBenchActivity::class.java)) },
+                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) { Text("DEVICE TEST", fontSize = 10.sp) }
+            }
+            Text(adapterDetails, color = if (adapterConnected) Accent else Muted, fontSize = 10.sp)
+
+            Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("VEHICLE IDENTITY", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(if (vinValue.isBlank()) "No vehicle identified yet" else vehicleSummary.ifBlank { VinTools.summary(vinValue) },
+                        color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                    Text(if (vinValue.isBlank()) "Connect and read VIN, or use VIN CAMERA." else "VIN  $vinValue",
+                        color = Muted, fontSize = 11.sp)
+                    if (vinSource.isNotBlank()) Text(vinSource, color = Accent, fontSize = 9.sp)
+                    Divider(color = Color(0xFF34434D))
+                    Text("OIL & FILTER REFERENCE", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    InfoLine("Viscosity", oilViscosity)
+                    InfoLine("Capacity with filter", oilCapacity)
+                    InfoLine("WIX filter", wixFilter)
+                    InfoLine("Oil type", oilType)
+                    InfoLine("Specification", oilSpec)
+                    InfoLine("Change interval", oilInterval)
+                    Text(if (oilViscosity.isBlank() && oilCapacity.isBlank() && wixFilter.isBlank())
+                        "No verified oil reference matched this VIN. Use EDIT OIL DATA to enter confirmed specifications."
+                        else "Confirm the oil-filler-cap grade and owner's guide before servicing. Check the dipstick after filling.",
+                        color = Muted, fontSize = 10.sp)
+                    Divider(color = Color(0xFF34434D))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(when (selectedPanel) {
+                            "live" -> "LIVE ENGINE DATA"
+                            "codes" -> "TROUBLE CODES"
+                            "oil" -> "OIL SERVICE DETAILS"
+                            "symptoms" -> "DIAGNOSTIC INVESTIGATION"
+                            else -> "CHUK INFORMATION"
+                        }, color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text("READ-ONLY", color = Muted, fontSize = 9.sp)
+                    }
+                    when (selectedPanel) {
+                        "live" -> {
+                            Text(liveStatus, color = Muted, fontSize = 11.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                MetricCard("ENGINE RPM", rpmValue, Modifier.weight(1f))
+                                MetricCard("COOLANT", coolantValue, Modifier.weight(1f))
+                                MetricCard("SYSTEM VOLTS", voltsValue, Modifier.weight(1f))
+                            }
+                            Text("Live readings refresh while LIVE DATA is running.", color = Muted, fontSize = 10.sp)
+                        }
+                        "codes" -> {
+                            Text(codeStatus, color = if (codeResultOk) Accent else Muted, fontSize = 11.sp)
+                            if (codeBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Accent)
+                            if (storedCodes.isEmpty() && codeResultOk) Text("No stored Mode 03 codes were reported.", color = Color.White, fontSize = 13.sp)
+                            storedCodes.forEach { Text(it, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold) }
+                            Text("Read-only: CHUK does not erase codes.", color = Muted, fontSize = 10.sp)
+                        }
+                        "oil" -> {
+                            Text("Oil data stays visible above. This panel keeps the service guidance together.",
+                                color = Muted, fontSize = 11.sp)
+                            Text("Use the stated capacity as a starting fill, then verify the level on the dipstick. Oil records are saved separately for each VIN.",
+                                color = Color.White, fontSize = 12.sp)
+                        }
+                        "symptoms" -> {
+                            Text("Describe what the vehicle is doing. CHUK separates observations from possible causes.",
+                                color = Muted, fontSize = 11.sp)
+                            OutlinedTextField(value = complaint, onValueChange = { complaint = it },
+                                modifier = Modifier.fillMaxWidth(), minLines = 3,
+                                placeholder = { Text("What happens, when does it happen, and what changes it?") })
+                            Button(onClick = {
+                                investigation = if (complaint.isBlank())
+                                    "Start with the symptom: what does the vehicle do, and under what conditions?"
+                                else "Complaint recorded: $complaint\n\nNext step: establish when it happens and what changes it. No parts will be recommended until there is evidence."
+                            }, modifier = Modifier.fillMaxWidth()) { Text("START INVESTIGATION") }
+                            Text("CURRENT INVESTIGATION", color = Accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            Text(investigation, color = Color.White, fontSize = 13.sp)
+                        }
+                        else -> {
+                            Text("Choose a command above. Vehicle identity and oil specifications stay visible while this workspace changes.",
+                                color = Muted, fontSize = 12.sp)
+                            Text(vinStatus, color = Muted, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+
             if (showOilEditor) {
-                AlertDialog(
-                    onDismissRequest = { showOilEditor = false },
-                    title = { Text("Oil & Filter Reference") },
+                AlertDialog(onDismissRequest = { showOilEditor = false }, title = { Text("Oil & Filter Reference") },
                     text = {
-                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(value = oilViscosity, onValueChange = { oilViscosity = it }, label = { Text("Oil viscosity (e.g. 5W-30)") }, singleLine = true)
-                            OutlinedTextField(value = oilCapacity, onValueChange = { oilCapacity = it }, label = { Text("Capacity with filter (e.g. 5.7 L)") }, singleLine = true)
+                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            OutlinedTextField(value = oilViscosity, onValueChange = { oilViscosity = it }, label = { Text("Viscosity (e.g. 5W-30)") }, singleLine = true)
+                            OutlinedTextField(value = oilCapacity, onValueChange = { oilCapacity = it }, label = { Text("Capacity with filter (L / qt)") }, singleLine = true)
                             OutlinedTextField(value = wixFilter, onValueChange = { wixFilter = it }, label = { Text("WIX filter number") }, singleLine = true)
-                            OutlinedTextField(value = oilSpec, onValueChange = { oilSpec = it }, label = { Text("Oil specification (optional)") }, singleLine = true)
-                            Text("Saved separately for this VIN. Confirm specs for the exact engine before servicing.", color = Muted, fontSize = 11.sp)
+                            OutlinedTextField(value = oilType, onValueChange = { oilType = it }, label = { Text("Oil type / API specification") }, singleLine = true)
+                            OutlinedTextField(value = oilSpec, onValueChange = { oilSpec = it }, label = { Text("Manufacturer specification") }, singleLine = true)
+                            OutlinedTextField(value = oilInterval, onValueChange = { oilInterval = it }, label = { Text("Change interval / reminder") }, singleLine = true)
+                            Text("Saved separately for this VIN. Enter only specifications verified for the exact engine.", color = Muted, fontSize = 10.sp)
                         }
                     },
                     confirmButton = { TextButton(onClick = { saveOilReference() }) { Text("SAVE") } },
-                    dismissButton = { TextButton(onClick = { showOilEditor = false }) { Text("CANCEL") } }
-                )
+                    dismissButton = { TextButton(onClick = { showOilEditor = false }) { Text("CANCEL") } })
             }
             if (showClearInfoConfirm) {
-                AlertDialog(
-                    onDismissRequest = { showClearInfoConfirm = false },
-                    title = { Text("Clear vehicle information?") },
-                    text = { Text("This clears the VIN and current vehicle/live-data display. Saved oil and filter references for this VIN will remain saved. It will not erase trouble codes from the vehicle.") },
+                AlertDialog(onDismissRequest = { showClearInfoConfirm = false }, title = { Text("Clear vehicle information?") },
+                    text = { Text("This clears the VIN and current display. Saved oil references remain stored for that VIN. It does not erase vehicle trouble codes.") },
                     confirmButton = { TextButton(onClick = {
                         prefs.edit().remove("vin").apply()
-                        vinValue = ""
-                        vinSource = ""
-                        vehicleSummary = ""
+                        vinValue = ""; vinSource = ""; vehicleSummary = ""
                         vinStatus = "Vehicle VIN has not been requested."
-                        liveRunning = false
-                        liveBusy = false
-                        liveUpdated = ""
+                        liveRunning = false; liveBusy = false; liveUpdated = ""
                         liveStatus = "Live readings have not been requested yet."
-                        rpmValue = "—"
-                        coolantValue = "—"
-                        voltsValue = "—"
-                        codeBusy = false
-                        codeStatus = "Stored trouble codes have not been read."
-                        codeResultOk = false
-                        storedCodes = emptyList()
-                        oilViscosity = ""
-                        oilCapacity = ""
-                        wixFilter = ""
-                        oilSpec = ""
+                        rpmValue = "—"; coolantValue = "—"; voltsValue = "—"
+                        codeBusy = false; codeStatus = "Stored trouble codes have not been read."
+                        codeResultOk = false; storedCodes = emptyList()
+                        oilViscosity = ""; oilCapacity = ""; wixFilter = ""; oilSpec = ""
+                        oilType = ""; oilInterval = ""; selectedPanel = "vehicle"
                         showClearInfoConfirm = false
                     }) { Text("CLEAR") } },
-                    dismissButton = { TextButton(onClick = { showClearInfoConfirm = false }) { Text("CANCEL") } }
-                )
+                    dismissButton = { TextButton(onClick = { showClearInfoConfirm = false }) { Text("CANCEL") } })
             }
             if (showInfoDialog) {
-                AlertDialog(
-                    onDismissRequest = { showInfoDialog = false },
-                    title = { Text("About Chuck") },
-                    text = { Text("Chuck reads vehicle information and diagnostic data. VIN reading, live data and fault-code checks are read-only. Chuck does not erase trouble codes or change vehicle settings.") },
-                    confirmButton = { TextButton(onClick = { showInfoDialog = false }) { Text("CLOSE") } }
-                )
+                AlertDialog(onDismissRequest = { showInfoDialog = false }, title = { Text("About CHUK") },
+                    text = { Text("CHUK reads vehicle information and diagnostic data. VIN reading, live data and fault-code checks are read-only. CHUK does not erase trouble codes or change vehicle settings.") },
+                    confirmButton = { TextButton(onClick = { showInfoDialog = false }) { Text("CLOSE") } })
             }
-            if (vinValue.isNotBlank()) {
-                Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("VEHICLE IDENTIFICATION", color = Accent, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                            Text(vinSource, color = Muted, fontSize = 9.sp)
-                        }
-                        Text(vehicleSummary.ifBlank { VinTools.summary(vinValue) }, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                        Text(vinValue, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                                    .setPrimaryClip(ClipData.newPlainText("VIN", vinValue))
-                            }, modifier = Modifier.weight(1f)) { Text("COPY VIN") }
-                            Button(onClick = {
-                                val all = (vehicleSummary.ifBlank { VinTools.summary(vinValue) }) + "\nVIN: " + vinValue
-                                (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                                    .setPrimaryClip(ClipData.newPlainText("Vehicle details", all))
-                            }, modifier = Modifier.weight(1f)) { Text("COPY ALL") }
-                        }
-                        OutlinedButton(onClick = { showClearInfoConfirm = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A80))) {
-                            Text("CLEAR INFO")
-                        }
-                        Divider(color = Color(0xFF34434D))
-                        Text("OIL & FILTER QUICK REFERENCE", color = Accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Viscosity", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                            Text(oilViscosity.ifBlank { "Not saved yet" }, color = Color.White, fontWeight = FontWeight.SemiBold)
-                            if (oilViscosity.isNotBlank()) IconButton(onClick = {
-                                (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Oil viscosity", oilViscosity))
-                            }) { Text("⧉", color = Accent) }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Capacity (with filter)", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                            Text(oilCapacity.ifBlank { "Not saved yet" }, color = Color.White, fontWeight = FontWeight.SemiBold)
-                            if (oilCapacity.isNotBlank()) IconButton(onClick = {
-                                (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Oil capacity", oilCapacity))
-                            }) { Text("⧉", color = Accent) }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("WIX filter", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                            Text(wixFilter.ifBlank { "Not saved yet" }, color = Color.White, fontWeight = FontWeight.SemiBold)
-                            if (wixFilter.isNotBlank()) IconButton(onClick = {
-                                (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("WIX filter", wixFilter))
-                            }) { Text("⧉", color = Accent) }
-                        }
-                        if (oilSpec.isNotBlank()) Text("Specification: $oilSpec", color = Muted, fontSize = 11.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(onClick = { showOilEditor = true }, modifier = Modifier.weight(1f)) { Text("EDIT / SAVE") }
-                            Button(onClick = { searchOilOnline() }, modifier = Modifier.weight(1f)) { Text("SEARCH ONLINE") }
-                        }
-                        OutlinedButton(onClick = {
-                            val reference = "Vehicle: ${vehicleSummary.ifBlank { VinTools.summary(vinValue) }}\nVIN: $vinValue\nOil viscosity: ${oilViscosity.ifBlank { "Not saved" }}\nCapacity (with filter): ${oilCapacity.ifBlank { "Not saved" }}\nWIX filter: ${wixFilter.ifBlank { "Not saved" }}\nOil specification: ${oilSpec.ifBlank { "Not saved" }}"
-                            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Oil and filter reference", reference))
-                        }, modifier = Modifier.fillMaxWidth()) { Text("COPY OIL & FILTER INFO") }
-                    }
-                }
-            }
-            OutlinedButton(
-                onClick = { scannerLauncher.launch(Intent(context, VinScannerActivity::class.java)) },
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("SCAN VIN / BARCODE / QR") }
-            Button(onClick = { context.startActivity(Intent(context, DeviceBenchActivity::class.java)) }, modifier = Modifier.fillMaxWidth()) { Text("RUN DEVICE BENCH TEST") }
-            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("DIAGNOSTICS", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    Text("Read-only vehicle data. No codes are erased and no vehicle settings are changed.", color = Muted, fontSize = 11.sp)
-                    Button(
-                        enabled = adapterConnected,
-                        onClick = {
-                            liveRunning = !liveRunning
-                            liveStatus = if (!liveRunning) "Live data stopped." else "Starting repeated ECU readings…"
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (liveRunning) "STOP LIVE DATA" else "START LIVE DATA") }
-                    Text(liveStatus, color = Muted, fontSize = 11.sp)
-                    if (liveUpdated.isNotBlank()) Text("LAST UPDATED • $liveUpdated", color = Accent, fontSize = 10.sp)
-                    OutlinedButton(
-                        enabled = adapterConnected && !codeBusy,
-                        onClick = {
-                            codeBusy = true
-                            codeResultOk = false
-                            storedCodes = emptyList()
-                            codeStatus = "STARTING • Connecting to adapter and requesting ECU Mode 03 response…"
-                            thread(name = "ChuckReadCodes") {
-                                val result = try {
-                                    WifiElm327.readStoredCodes(context)
-                                } catch (e: Exception) {
-                                    ElmTroubleCodeResult(false, "SCAN ERROR • ${e.message ?: "Unexpected communication error"}")
-                                }
-                                Handler(Looper.getMainLooper()).post {
-                                    codeBusy = false
-                                    codeResultOk = result.success
-                                    storedCodes = result.codes
-                                    codeStatus = (if (result.success) "COMPLETE • " else "FAILED • ") + result.message
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (codeBusy) "SCANNING ECU…" else "READ STORED TROUBLE CODES") }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(
-                            color = when {
-                                codeBusy -> Color(0xFF493A22)
-                                codeResultOk -> Color(0xFF173D35)
-                                codeStatus.startsWith("FAILED") -> Color(0xFF512B2B)
-                                else -> Color(0xFF293640)
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        ) {
-                            Text(
-                                when {
-                                    codeBusy -> "●  SCAN IN PROGRESS"
-                                    codeResultOk -> "●  ECU RESPONDED"
-                                    codeStatus.startsWith("FAILED") -> "●  SCAN FAILED"
-                                    else -> "●  WAITING"
-                                },
-                                color = when {
-                                    codeBusy -> Color(0xFFFFD18A)
-                                    codeResultOk -> Accent
-                                    codeStatus.startsWith("FAILED") -> Color(0xFFFF9999)
-                                    else -> Muted
-                                },
-                                fontSize = 10.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                        if (codeBusy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = Accent,
-                                strokeWidth = 2.dp
-                            )
-                        }
-                    }
-                    if (codeBusy) {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = Accent,
-                            trackColor = Color(0xFF34434D)
-                        )
-                    }
-                    Text(codeStatus, color = if (codeResultOk) Accent else Muted, fontSize = 11.sp)
-                    Text("Read-only: this reads Mode 03 codes. It cannot erase codes.", color = Muted, fontSize = 11.sp)
-                    Text(vinStatus, color = Muted, fontSize = 11.sp)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricCard("ENGINE RPM", rpmValue, Modifier.weight(1f))
-                MetricCard("COOLANT", coolantValue, Modifier.weight(1f))
-                MetricCard("SYSTEM VOLTS", voltsValue, Modifier.weight(1f))
-            }
-            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Text("WHAT'S THE SYMPTOM?", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    OutlinedTextField(
-                        value = complaint, onValueChange = { complaint = it },
-                        modifier = Modifier.fillMaxWidth(), minLines = 3,
-                        placeholder = { Text("Describe what happens, when it happens, and anything you've noticed…") }
-                    )
-                    Button(onClick = {
-                        investigation = if (complaint.isBlank()) "Start with the symptom: what does the vehicle do, and under what conditions?" else
-                            "Complaint recorded: $complaint\n\nNext step: establish when it happens and what changes it. No parts will be recommended until we have a reason."
-                    }, modifier = Modifier.fillMaxWidth()) { Text("START INVESTIGATION") }
-                }
-            }
-            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("CURRENT INVESTIGATION", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    Text(investigation, color = Color.White, fontSize = 14.sp)
-                }
-            }
-            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("STORED FAULT CODES", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    Text(codeStatus, color = Muted, fontSize = 12.sp)
-                    if (storedCodes.isNotEmpty()) {
-                        storedCodes.forEach { code ->
-                            Text(code, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallPanel("CASE HISTORY", "Keep what works", Modifier.weight(1f))
-                SmallPanel("RESEARCH", "Docs and real-world cases", Modifier.weight(1f))
-            }
-            Text("Experience is data, even when it isn't proof.", color = Muted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp))
         }
     }
 }
+
+@Composable
+private fun InfoLine(label: String, value: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+        Text(value.ifBlank { "Not available" }, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 
 @Composable
 private fun MetricCard(label: String, value: String, modifier: Modifier = Modifier) {
