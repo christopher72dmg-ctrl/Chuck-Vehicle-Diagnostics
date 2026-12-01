@@ -274,8 +274,12 @@ private fun ChuckApp(context: Context) {
                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                         .setPrimaryClip(ClipData.newPlainText("CHUK oil reference", info))
                 }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) { Text("COPY OIL INFO", fontSize = 10.sp) }
-                OutlinedButton(onClick = { context.startActivity(Intent(context, DeviceBenchActivity::class.java)) },
-                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) { Text("DEVICE TEST", fontSize = 10.sp) }
+                OutlinedButton(onClick = {
+                    selectedPanel = "symptoms"
+                    investigation = if (complaint.isBlank())
+                        "Start with the symptom: what does the vehicle do, and under what conditions?"
+                    else "Complaint recorded: $complaint\n\nNext step: establish when it happens and what changes it. No parts will be recommended until there is evidence."
+                }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(3.dp)) { Text("START CASE", fontSize = 10.sp) }
             }
             Text(adapterDetails, color = if (adapterConnected) Accent else Muted, fontSize = 10.sp)
 
@@ -339,11 +343,6 @@ private fun ChuckApp(context: Context) {
                             OutlinedTextField(value = complaint, onValueChange = { complaint = it },
                                 modifier = Modifier.fillMaxWidth(), minLines = 3,
                                 placeholder = { Text("What happens, when does it happen, and what changes it?") })
-                            Button(onClick = {
-                                investigation = if (complaint.isBlank())
-                                    "Start with the symptom: what does the vehicle do, and under what conditions?"
-                                else "Complaint recorded: $complaint\n\nNext step: establish when it happens and what changes it. No parts will be recommended until there is evidence."
-                            }, modifier = Modifier.fillMaxWidth()) { Text("START INVESTIGATION") }
                             Text("CURRENT INVESTIGATION", color = Accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                             Text(investigation, color = Color.White, fontSize = 13.sp)
                         }
