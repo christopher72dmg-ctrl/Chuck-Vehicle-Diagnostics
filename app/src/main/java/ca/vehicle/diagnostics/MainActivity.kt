@@ -77,6 +77,7 @@ private fun ChuckApp(context: Context) {
     var oilFinderWebView by remember { mutableStateOf<WebView?>(null) }
     var oilFinderUrl by remember { mutableStateOf("https://oileyes.com/finder/") }
     var oilImportNote by remember { mutableStateOf("") }
+    var oilPageText by remember { mutableStateOf("") }
     var oilViscosity by remember { mutableStateOf(prefs.getString("oil_viscosity_$vinValue", "") ?: "") }
     var oilCapacity by remember { mutableStateOf(prefs.getString("oil_capacity_$vinValue", "") ?: "") }
     var wixFilter by remember { mutableStateOf(prefs.getString("oil_wix_$vinValue", "") ?: "") }
@@ -133,6 +134,7 @@ private fun ChuckApp(context: Context) {
             if (pageText.isBlank()) {
                 oilFinderStatus = "No result text was available. Make sure the specification result is open."
             } else {
+                oilPageText = pageText
                 val viscosity = oilTextValue(pageText, listOf("viscosity", "SAE grade", "oil grade"))
                 val capacity = oilTextValue(pageText, listOf("capacity with filter", "refill capacity", "oil change capacity", "capacity"))
                 val spec = oilTextValue(pageText, listOf("performance standard", "manufacturer specification", "oil specification", "approval"))
@@ -400,9 +402,20 @@ private fun ChuckApp(context: Context) {
                                     }
                                 )
                                 Text(oilFinderStatus, color = Muted, fontSize = 10.sp)
-                                Button(onClick = { importOilEyesResult() }, modifier = Modifier.fillMaxWidth(),
-                                    contentPadding = PaddingValues(7.dp)) {
-                                    Text("IMPORT RESULT INTO CHUK", fontSize = 11.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(onClick = { importOilEyesResult() }, modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(7.dp)) {
+                                        Text("IMPORT RESULT", fontSize = 10.sp)
+                                    }
+                                    OutlinedButton(enabled = oilPageText.isNotBlank(), onClick = {
+                                        val cleanText = oilPageText.lines().map { it.trim() }
+                                            .filter { it.isNotBlank() }.distinct().joinToString("\\n")
+                                        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                                            .setPrimaryClip(ClipData.newPlainText("Oil search result", cleanText))
+                                        oilFinderStatus = "Search information copied. Paste it wherever you need."
+                                    }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(7.dp)) {
+                                        Text("COPY SEARCH TEXT", fontSize = 10.sp)
+                                    }
                                 }
                                 if (oilImportNote.isNotBlank()) Text(oilImportNote, color = Accent, fontSize = 10.sp)
                             }
