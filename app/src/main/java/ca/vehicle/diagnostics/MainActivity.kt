@@ -346,7 +346,7 @@ private fun ChuckApp(context: Context) {
                                     }.orEmpty()
                                     val capacity = Regex("(?i)\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?)(?:\\s*\\([^)]*\\))?").find(capacityLine)?.value.orEmpty()
                                     val wix = Regex("(?i)\\bWIX\\s*(?:filter\\s*)?(?:part\\s*)?#?\\s*\\d{4,5}\\b").find(pageText)?.value.orEmpty()
-                                    val oilType = Regex("(?i)\\b(?:API\\s*(?:SP|SN|SM|SL)|ILSAC\\s*GF-\\d[A-Z]?)\\b").find(pageText)?.value.orEmpty()
+                                    val foundOilType = Regex("(?i)\\b(?:API\\s*(?:SP|SN|SM|SL)|ILSAC\\s*GF-\\d[A-Z]?)\\b").find(pageText)?.value.orEmpty()
                                     val spec = Regex("(?i)\\b(?:MS-\\d{4,5}|dexos\\s*[12](?:\\s*Gen\\s*\\d)?)\\b").find(pageText)?.value.orEmpty()
                                     val intervalLine = lines.firstOrNull {
                                         Regex("(?i)(oil change interval|change interval|every \\d[\\d,]*\\s*miles|every \\d[\\d,]*\\s*km)").containsMatchIn(it)
@@ -354,10 +354,10 @@ private fun ChuckApp(context: Context) {
                                     if (viscosity.isNotBlank()) oilViscosity = viscosity.uppercase()
                                     if (capacity.isNotBlank()) oilCapacity = capacity
                                     if (wix.isNotBlank()) wixFilter = wix.uppercase()
-                                    if (oilType.isNotBlank()) oilType = oilType
+                                    if (foundOilType.isNotBlank()) oilType = foundOilType
                                     if (spec.isNotBlank()) oilSpec = spec.uppercase()
                                     if (intervalLine.isNotBlank()) oilInterval = intervalLine.take(100)
-                                    val found = listOf(viscosity, capacity, wix, oilType, spec, intervalLine).count { it.isNotBlank() }
+                                    val found = listOf(viscosity, capacity, wix, foundOilType, spec, intervalLine).count { it.isNotBlank() }
                                     oilFinderStatus = if (found > 0) {
                                         "Oil data found: $found field(s) identified. Check the values and save only after verifying the exact engine."
                                     } else {
