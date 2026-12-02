@@ -156,16 +156,28 @@ private fun ChuckApp(context: Context) {
     fun lookupVehicleDetails(vin: String) {
         vehicleSummary = VinTools.summary(vin)
         loadOilReference(vin)
+        vinStatus = "VIN received. Decoding year, make, model and engine…"
         thread(name = "ChuckVinLookup") {
             val decoded = VinTools.decodeOnline(vin)
-            if (!decoded.isNullOrBlank()) Handler(Looper.getMainLooper()).post {
+            Handler(Looper.getMainLooper()).post {
                 if (vinValue == vin) {
-                    vehicleSummary = decoded
-                    // Re-run the oil reference after NHTSA supplies the actual model and engine.
-                    loadOilReference(vin)
+                    if (!decoded.isNullOrBlank()) {
+                        vehicleSummary = decoded
+                        // Re-run the vehicle-specific reference after NHTSA supplies the model and engine.
+                        loadOilReference(vin)
+                        vinStatus = "Vehicle details decoded from the NHTSA VIN database."
+                    } else {
+                        vinStatus = "VIN is valid, but the online decoder did not return vehicle details. Check internet access or try again."
+                    }
                 }
             }
         }
+    }
+
+    // Also decode a VIN restored from saved preferences when CHUK is opened again.
+    // Scanner and ECU callbacks only update vinValue; this effect owns the lookup.
+    LaunchedEffect(vinValue) {
+        if (vinValue.isNotBlank()) lookupVehicleDetails(vinValue)
     }
     val scannerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
@@ -174,7 +186,6 @@ private fun ChuckApp(context: Context) {
                 vinValue = scanned
                 vinSource = "SCANNED • VERIFIED"
                 prefs.edit().putString("vin", scanned).apply()
-                lookupVehicleDetails(scanned)
             }
         }
     }
