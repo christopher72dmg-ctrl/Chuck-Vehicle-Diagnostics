@@ -75,7 +75,7 @@ private fun ChuckApp(context: Context) {
     var oilFinderOpen by remember { mutableStateOf(false) }
     var oilFinderStatus by remember { mutableStateOf("Choose the exact year, make, model and engine in the finder below.") }
     var oilFinderWebView by remember { mutableStateOf<WebView?>(null) }
-    var oilFinderUrl by remember { mutableStateOf("https://oileyes.com/finder/") }
+    var oilFinderUrl by remember { mutableStateOf("about:blank") }
     var oilImportNote by remember { mutableStateOf("") }
     var oilPageText by remember { mutableStateOf("") }
     var oilViscosity by remember { mutableStateOf(prefs.getString("oil_viscosity_$vinValue", "") ?: "") }
@@ -110,11 +110,16 @@ private fun ChuckApp(context: Context) {
         showOilEditor = false
     }
     fun searchOilOnline() {
+        if (vinValue.isBlank()) {
+            oilFinderStatus = "Read or scan a VIN before looking up oil specifications."
+            return
+        }
         val vehicle = vehicleSummary.ifBlank { VinTools.summary(vinValue) }
-        val query = "$vehicle $vinValue exact engine oil viscosity refill capacity with filter OEM specification API ILSAC oil filter manufacturer source Canada"
+        val query = "$vehicle $vinValue exact engine oil viscosity refill capacity with filter OEM specification API ILSAC WIX filter change interval"
         oilFinderUrl = "https://www.google.com/search?q=" + android.net.Uri.encode(query)
         oilFinderOpen = true
-        oilFinderStatus = "Loading web results inside CHUK…"
+        oilFinderStatus = "Searching reference sources in the background…"
+        oilFinderWebView?.loadUrl(oilFinderUrl)
     }
     fun openOilEyesFinder() {
         oilFinderUrl = "https://oileyes.com/finder/"
@@ -316,6 +321,62 @@ private fun ChuckApp(context: Context) {
             }
             Text(adapterDetails, color = if (adapterConnected) Accent else Muted, fontSize = 10.sp)
 
+            // Invisible WebView: performs the lookup without ever displaying a browser/search page.
+            AndroidView(
+                modifier = Modifier.size(1.dp),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        visibility = android.view.View.INVISIBLE
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.loadsImagesAutomatically = false
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView, url: String) {
+                                if (!url.contains("google.com/search")) return
+                                view.evaluateJavascript("(function(){return document.body ? document.body.innerText : '';})()") { encoded ->
+                                    val pageText = runCatching {
+                                        org.json.JSONTokener(encoded).nextValue() as? String
+                                    }.getOrNull().orEmpty()
+                                    oilPageText = pageText
+                                    val lines = pageText.lines().map { it.trim() }.filter { it.isNotBlank() }
+                                    val viscosity = Regex("(?i)\\b(?:SAE\\s*)?(?:0W|5W|10W|15W|20W|25W)-\\d{2}\\b").find(pageText)?.value.orEmpty()
+                                    val capacityLine = lines.firstOrNull {
+                                        Regex("(?i)(oil capacity|refill capacity|capacity with filter|with filter)").containsMatchIn(it) &&
+                                            Regex("(?i)\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?)").containsMatchIn(it)
+                                    }.orEmpty()
+                                    val capacity = Regex("(?i)\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?)(?:\\s*\\([^)]*\\))?").find(capacityLine)?.value.orEmpty()
+                                    val wix = Regex("(?i)\\bWIX\\s*(?:filter\\s*)?(?:part\\s*)?#?\\s*\\d{4,5}\\b").find(pageText)?.value.orEmpty()
+                                    val oilType = Regex("(?i)\\b(?:API\\s*(?:SP|SN|SM|SL)|ILSAC\\s*GF-\\d[A-Z]?)\\b").find(pageText)?.value.orEmpty()
+                                    val spec = Regex("(?i)\\b(?:MS-\\d{4,5}|dexos\\s*[12](?:\\s*Gen\\s*\\d)?)\\b").find(pageText)?.value.orEmpty()
+                                    val intervalLine = lines.firstOrNull {
+                                        Regex("(?i)(oil change interval|change interval|every \\d[\\d,]*\\s*miles|every \\d[\\d,]*\\s*km)").containsMatchIn(it)
+                                    }.orEmpty()
+                                    if (viscosity.isNotBlank()) oilViscosity = viscosity.uppercase()
+                                    if (capacity.isNotBlank()) oilCapacity = capacity
+                                    if (wix.isNotBlank()) wixFilter = wix.uppercase()
+                                    if (oilType.isNotBlank()) oilType = oilType
+                                    if (spec.isNotBlank()) oilSpec = spec.uppercase()
+                                    if (intervalLine.isNotBlank()) oilInterval = intervalLine.take(100)
+                                    val found = listOf(viscosity, capacity, wix, oilType, spec, intervalLine).count { it.isNotBlank() }
+                                    oilFinderStatus = if (found > 0) {
+                                        "Oil data found: $found field(s) identified. Check the values and save only after verifying the exact engine."
+                                    } else {
+                                        "Search completed, but no oil values could be reliably identified. Nothing was guessed; use EDIT OIL DATA for confirmed information."
+                                    }
+                                    oilFinderOpen = false
+                                }
+                            }
+                        }
+                        oilFinderWebView = this
+                        loadUrl("about:blank")
+                    }
+                },
+                update = { view ->
+                    oilFinderWebView = view
+                    if (oilFinderOpen && view.url != oilFinderUrl) view.loadUrl(oilFinderUrl)
+                }
+            )
+
             Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("VEHICLE IDENTITY", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -365,61 +426,22 @@ private fun ChuckApp(context: Context) {
                             Text("Read-only: CHUK does not erase codes.", color = Muted, fontSize = 10.sp)
                         }
                         "oil" -> {
-                            Text("Look up the exact engine before accepting a specification. CHUK will not substitute another engine's oil data.",
+                            Text("CHUK searches for the exact vehicle and engine in the background. Only values it can identify are added to the reference; anything uncertain stays blank.",
                                 color = Muted, fontSize = 11.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(enabled = vinValue.isNotBlank(), onClick = { searchOilOnline() },
-                                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(5.dp)) {
-                                    Text("SEARCH WEB", fontSize = 10.sp)
-                                }
-                                OutlinedButton(onClick = { if (oilFinderOpen) oilFinderOpen = false else openOilEyesFinder() },
-                                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(5.dp)) {
-                                    Text(if (oilFinderOpen) "HIDE FINDER" else "OILEYES FINDER", fontSize = 10.sp)
-                                }
+                            Button(
+                                enabled = vinValue.isNotBlank() && !oilFinderOpen,
+                                onClick = { searchOilOnline() },
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(8.dp)
+                            ) {
+                                Text(if (oilFinderOpen) "SEARCHING…" else "LOOK UP OIL DATA", fontSize = 11.sp)
                             }
-                            Text("The finder stays inside CHUK. Choose the exact engine, open its specification, then use IMPORT RESULT to bring readable values into the oil fields below.",
+                            if (oilFinderStatus.isNotBlank()) {
+                                Text(oilFinderStatus, color = if (oilFinderStatus.startsWith("Oil data found")) Accent else Muted, fontSize = 10.sp)
+                            }
+                            Text("Review the values in the reference above. Use EDIT OIL DATA to correct or save them for this VIN. No browser or search-results page is shown.",
                                 color = Color.White, fontSize = 11.sp)
-                            if (oilFinderOpen) {
-                                AndroidView(
-                                    modifier = Modifier.fillMaxWidth().height(430.dp),
-                                    factory = { ctx ->
-                                        WebView(ctx).apply {
-                                            settings.javaScriptEnabled = true
-                                            settings.domStorageEnabled = true
-                                            settings.loadsImagesAutomatically = true
-                                            webViewClient = object : WebViewClient() {
-                                                override fun onPageFinished(view: WebView, url: String) {
-                                                    oilFinderStatus = "OilEyes loaded. Select year, make, model and exact engine."
-                                                }
-                                            }
-                                            oilFinderWebView = this
-                                            loadUrl(oilFinderUrl)
-                                        }
-                                    },
-                                    update = { view ->
-                                        oilFinderWebView = view
-                                        if (view.url != oilFinderUrl) view.loadUrl(oilFinderUrl)
-                                    }
-                                )
-                                Text(oilFinderStatus, color = Muted, fontSize = 10.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                    Button(onClick = { importOilEyesResult() }, modifier = Modifier.weight(1f),
-                                        contentPadding = PaddingValues(7.dp)) {
-                                        Text("IMPORT RESULT", fontSize = 10.sp)
-                                    }
-                                    OutlinedButton(enabled = oilPageText.isNotBlank(), onClick = {
-                                        val cleanText = oilPageText.lines().map { it.trim() }
-                                            .filter { it.isNotBlank() }.distinct().joinToString("\\n")
-                                        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                                            .setPrimaryClip(ClipData.newPlainText("Oil search result", cleanText))
-                                        oilFinderStatus = "Search information copied. Paste it wherever you need."
-                                    }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(7.dp)) {
-                                        Text("COPY SEARCH TEXT", fontSize = 10.sp)
-                                    }
-                                }
-                                if (oilImportNote.isNotBlank()) Text(oilImportNote, color = Accent, fontSize = 10.sp)
-                            }
-                            Text("Capacity is a reference, not a fill instruction. Add oil in stages and confirm the final level on the dipstick. Review the imported values before saving; records remain separate for each VIN.",
+                            Text("Capacity is a reference, not a fill instruction. Add oil in stages and confirm the final level on the dipstick.",
                                 color = Muted, fontSize = 10.sp)
                         }
                         "symptoms" -> {
