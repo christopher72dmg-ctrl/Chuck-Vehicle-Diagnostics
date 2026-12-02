@@ -465,13 +465,16 @@ private fun ChuckApp(context: Context) {
 
 @Composable
 private fun oilTextValue(page: String, labels: List<String>): String {
-    val lines = page.lines().map { it.trim() }.filter { it.isNotBlank() }
+    val lines = page.lines().map { it.trim() }
     for (label in labels) {
-        val match = lines.firstOrNull { line ->
-            line.startsWith(label, ignoreCase = true) && line.length > label.length
-        } ?: continue
-        val value = match.substring(label.length).trim().trimStart(':', '-', '–', '—').trim()
-        if (value.isNotBlank()) return value
+        val index = lines.indexOfFirst { it.startsWith(label, ignoreCase = true) }
+        if (index < 0) continue
+        val sameLine = lines[index].substring(label.length)
+            .trim().trimStart(':', '-', '–', '—').trim()
+            .removePrefix("is ").removePrefix("Is ").trim()
+        if (sameLine.isNotBlank()) return sameLine
+        val nextLine = lines.drop(index + 1).firstOrNull { it.isNotBlank() }.orEmpty()
+        if (nextLine.isNotBlank()) return nextLine
     }
     return ""
 }
