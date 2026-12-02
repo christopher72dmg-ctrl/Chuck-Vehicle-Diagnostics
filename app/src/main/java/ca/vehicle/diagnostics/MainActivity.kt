@@ -12,6 +12,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.ui.viewinterop.AndroidView
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -69,6 +72,10 @@ private fun ChuckApp(context: Context) {
     var showInfoDialog by remember { mutableStateOf(false) }
     var showClearInfoConfirm by remember { mutableStateOf(false) }
     var showOilEditor by remember { mutableStateOf(false) }
+    var oilFinderOpen by remember { mutableStateOf(false) }
+    var oilFinderStatus by remember { mutableStateOf("Choose the exact year, make, model and engine in the finder below.") }
+    var oilFinderWebView by remember { mutableStateOf<WebView?>(null) }
+    var oilImportNote by remember { mutableStateOf("") }
     var oilViscosity by remember { mutableStateOf(prefs.getString("oil_viscosity_$vinValue", "") ?: "") }
     var oilCapacity by remember { mutableStateOf(prefs.getString("oil_capacity_$vinValue", "") ?: "") }
     var wixFilter by remember { mutableStateOf(prefs.getString("oil_wix_$vinValue", "") ?: "") }
@@ -107,7 +114,35 @@ private fun ChuckApp(context: Context) {
         context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
     }
     fun openOilEyesFinder() {
-        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://oileyes.com/finder/")))
+        oilFinderOpen = true
+        oilFinderStatus = "Loading OilEyes inside CHUK…"
+    }
+    fun importOilEyesResult() {
+        val browser = oilFinderWebView
+        if (browser == null) {
+            oilFinderStatus = "Finder is still loading. Try again in a moment."
+            return
+        }
+        oilFinderStatus = "Reading the displayed result…"
+        browser.evaluateJavascript("(function(){return document.body ? document.body.innerText : '';})()") { encoded ->
+            val pageText = runCatching { org.json.JSONTokener(encoded).nextValue() as? String }.getOrNull().orEmpty()
+            if (pageText.isBlank()) {
+                oilFinderStatus = "No result text was available. Make sure the specification result is open."
+            } else {
+                val viscosity = oilTextValue(pageText, listOf("viscosity", "SAE grade", "oil grade"))
+                val capacity = oilTextValue(pageText, listOf("capacity with filter", "refill capacity", "oil change capacity", "capacity"))
+                val spec = oilTextValue(pageText, listOf("performance standard", "manufacturer specification", "oil specification", "approval"))
+                val filter = oilTextValue(pageText, listOf("WIX filter", "WIX part number"))
+                if (viscosity.isNotBlank()) oilViscosity = viscosity
+                if (capacity.isNotBlank()) oilCapacity = capacity
+                if (spec.isNotBlank()) oilSpec = spec
+                if (filter.isNotBlank()) wixFilter = filter
+                oilImportNote = "Captured from ${browser.url ?: "OilEyes"}. Review every field before saving. WIX filter, oil type and service interval are left blank unless the page explicitly provides them."
+                oilFinderStatus = if (viscosity.isNotBlank() || capacity.isNotBlank() || spec.isNotBlank())
+                    "Result imported into the existing oil fields. Check the values and tap EDIT OIL DATA / SAVE if anything needs correcting."
+                else "The result page was captured, but CHUK could not safely identify its specification fields. Nothing was guessed; use the displayed result to enter the values manually."
+            }
+        }
     }
     LaunchedEffect(liveRunning, adapterConnected) {
         if (liveRunning && adapterConnected) {
@@ -333,12 +368,38 @@ private fun ChuckApp(context: Context) {
                                 }
                                 OutlinedButton(onClick = { openOilEyesFinder() },
                                     modifier = Modifier.weight(1f), contentPadding = PaddingValues(5.dp)) {
-                                    Text("OILEYES FINDER", fontSize = 10.sp)
+                                    Text(if (oilFinderOpen) "HIDE FINDER" else "OILEYES FINDER", fontSize = 10.sp)
                                 }
                             }
-                            Text("Web search opens results for this vehicle. OilEyes provides a manual-backed year/make/model/engine lookup. Select the exact engine and check its source notes.",
+                            Text("The finder stays inside CHUK. Choose the exact engine, open its specification, then use IMPORT RESULT to bring readable values into the oil fields below.",
                                 color = Color.White, fontSize = 11.sp)
-                            Text("Capacity is a reference, not a fill instruction. Add oil in stages and confirm the final level on the dipstick. Oil records are saved separately for each VIN.",
+                            if (oilFinderOpen) {
+                                AndroidView(
+                                    modifier = Modifier.fillMaxWidth().height(430.dp),
+                                    factory = { ctx ->
+                                        WebView(ctx).apply {
+                                            settings.javaScriptEnabled = true
+                                            settings.domStorageEnabled = true
+                                            settings.loadsImagesAutomatically = true
+                                            webViewClient = object : WebViewClient() {
+                                                override fun onPageFinished(view: WebView, url: String) {
+                                                    oilFinderStatus = "OilEyes loaded. Select year, make, model and exact engine."
+                                                }
+                                            }
+                                            oilFinderWebView = this
+                                            loadUrl("https://oileyes.com/finder/")
+                                        }
+                                    },
+                                    update = { oilFinderWebView = it }
+                                )
+                                Text(oilFinderStatus, color = Muted, fontSize = 10.sp)
+                                Button(onClick = { importOilEyesResult() }, modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(7.dp)) {
+                                    Text("IMPORT RESULT INTO CHUK", fontSize = 11.sp)
+                                }
+                                if (oilImportNote.isNotBlank()) Text(oilImportNote, color = Accent, fontSize = 10.sp)
+                            }
+                            Text("Capacity is a reference, not a fill instruction. Add oil in stages and confirm the final level on the dipstick. Review the imported values before saving; records remain separate for each VIN.",
                                 color = Muted, fontSize = 10.sp)
                         }
                         "symptoms" -> {
@@ -400,6 +461,19 @@ private fun ChuckApp(context: Context) {
             }
         }
     }
+}
+
+@Composable
+private fun oilTextValue(page: String, labels: List<String>): String {
+    val lines = page.lines().map { it.trim() }.filter { it.isNotBlank() }
+    for (label in labels) {
+        val match = lines.firstOrNull { line ->
+            line.startsWith(label, ignoreCase = true) && line.length > label.length
+        } ?: continue
+        val value = match.substring(label.length).trim().trimStart(':', '-', '–', '—').trim()
+        if (value.isNotBlank()) return value
+    }
+    return ""
 }
 
 @Composable
