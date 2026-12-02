@@ -470,7 +470,6 @@ private fun ChuckApp(context: Context) {
     }
 }
 
-@Composable
 private fun oilTextValue(page: String, labels: List<String>): String {
     val lines = page.lines().map { it.trim() }
     for (label in labels) {
