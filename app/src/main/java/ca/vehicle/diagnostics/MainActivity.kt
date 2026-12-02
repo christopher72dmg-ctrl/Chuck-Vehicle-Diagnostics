@@ -77,41 +77,14 @@ private fun ChuckApp(context: Context) {
     var oilInterval by remember { mutableStateOf(prefs.getString("oil_interval_$vinValue", "") ?: "") }
     var selectedPanel by remember { mutableStateOf("vehicle") }
     fun loadOilReference(vin: String) {
-        val savedViscosity = prefs.getString("oil_viscosity_$vin", "") ?: ""
-        val savedCapacity = prefs.getString("oil_capacity_$vin", "") ?: ""
-        val savedWix = prefs.getString("oil_wix_$vin", "") ?: ""
-        val savedSpec = prefs.getString("oil_spec_$vin", "") ?: ""
-        val savedType = prefs.getString("oil_type_$vin", "") ?: ""
-        val savedInterval = prefs.getString("oil_interval_$vin", "") ?: ""
-        val vehicle = (vehicleSummary + " " + VinTools.summary(vin)).uppercase()
-            .replace(Regex("\\s+"), " ").trim()
-        // Match against the completed NHTSA VIN description as well as the local VIN summary.
-        // 2011 Grand Caravan 3.6L factory guide: SAE 5W-30, 6 US qt / 5.6 L with filter,
-        // API-certified oil meeting Chrysler MS-6395. WIX catalog fitment: 57526.
-        val has36L = vehicle.contains("3.6")
-        val is2011Caravan = vehicle.contains("2011 DODGE GRAND CARAVAN") && has36L
-        val is2012Chrysler200 = vehicle.contains("2012 CHRYSLER 200") && has36L
-        val supported = is2011Caravan || is2012Chrysler200
-        val defaultViscosity = if (supported) "SAE 5W-30" else ""
-        val defaultCapacity = if (supported) "6 US qt (5.6 L), with filter" else ""
-        val defaultWix = if (supported) "WIX 57526" else ""
-        val defaultSpec = if (supported) "Chrysler MS-6395" else ""
-        val defaultType = if (supported) "API-certified engine oil meeting Chrysler MS-6395" else ""
-        val defaultInterval = if (is2011Caravan) "Follow the vehicle Oil Change Indicator; see owner's guide" else ""
-        oilViscosity = savedViscosity.ifBlank { defaultViscosity }
-        oilCapacity = savedCapacity.ifBlank { defaultCapacity }
-        wixFilter = savedWix.ifBlank { defaultWix }
-        oilSpec = savedSpec.ifBlank { defaultSpec }
-        oilType = savedType.ifBlank { defaultType }
-        oilInterval = savedInterval.ifBlank { defaultInterval }
-        if (supported) prefs.edit()
-            .putString("oil_viscosity_$vin", oilViscosity)
-            .putString("oil_capacity_$vin", oilCapacity)
-            .putString("oil_wix_$vin", wixFilter)
-            .putString("oil_spec_$vin", oilSpec)
-            .putString("oil_type_$vin", oilType)
-            .putString("oil_interval_$vin", oilInterval)
-            .apply()
+        // Only restore information explicitly saved for this VIN.
+        // Do not infer oil specifications from make/model or reuse another engine's data.
+        oilViscosity = prefs.getString("oil_viscosity_$vin", "") ?: ""
+        oilCapacity = prefs.getString("oil_capacity_$vin", "") ?: ""
+        wixFilter = prefs.getString("oil_wix_$vin", "") ?: ""
+        oilSpec = prefs.getString("oil_spec_$vin", "") ?: ""
+        oilType = prefs.getString("oil_type_$vin", "") ?: ""
+        oilInterval = prefs.getString("oil_interval_$vin", "") ?: ""
     }
     LaunchedEffect(vinValue, vehicleSummary) {
         if (vinValue.isNotBlank()) loadOilReference(vinValue)
@@ -129,9 +102,12 @@ private fun ChuckApp(context: Context) {
     }
     fun searchOilOnline() {
         val vehicle = vehicleSummary.ifBlank { VinTools.summary(vinValue) }
-        val query = "$vehicle VIN $vinValue engine oil viscosity capacity oil filter WIX"
+        val query = "$vehicle $vinValue exact engine oil viscosity refill capacity with filter OEM specification API ILSAC oil filter manufacturer source Canada"
         val url = "https://www.google.com/search?q=" + android.net.Uri.encode(query)
         context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+    }
+    fun openOilEyesFinder() {
+        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://oileyes.com/finder/")))
     }
     LaunchedEffect(liveRunning, adapterConnected) {
         if (liveRunning && adapterConnected) {
@@ -348,10 +324,22 @@ private fun ChuckApp(context: Context) {
                             Text("Read-only: CHUK does not erase codes.", color = Muted, fontSize = 10.sp)
                         }
                         "oil" -> {
-                            Text("Oil data stays visible above. This panel keeps the service guidance together.",
+                            Text("Look up the exact engine before accepting a specification. CHUK will not substitute another engine's oil data.",
                                 color = Muted, fontSize = 11.sp)
-                            Text("Use the stated capacity as a starting fill, then verify the level on the dipstick. Oil records are saved separately for each VIN.",
-                                color = Color.White, fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(enabled = vinValue.isNotBlank(), onClick = { searchOilOnline() },
+                                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(5.dp)) {
+                                    Text("SEARCH WEB", fontSize = 10.sp)
+                                }
+                                OutlinedButton(onClick = { openOilEyesFinder() },
+                                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(5.dp)) {
+                                    Text("OILEYES FINDER", fontSize = 10.sp)
+                                }
+                            }
+                            Text("Web search opens results for this vehicle. OilEyes provides a manual-backed year/make/model/engine lookup. Select the exact engine and check its source notes.",
+                                color = Color.White, fontSize = 11.sp)
+                            Text("Capacity is a reference, not a fill instruction. Add oil in stages and confirm the final level on the dipstick. Oil records are saved separately for each VIN.",
+                                color = Muted, fontSize = 10.sp)
                         }
                         "symptoms" -> {
                             Text("Describe what the vehicle is doing. CHUK separates observations from possible causes.",
