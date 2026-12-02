@@ -75,6 +75,7 @@ private fun ChuckApp(context: Context) {
     var oilFinderOpen by remember { mutableStateOf(false) }
     var oilFinderStatus by remember { mutableStateOf("Choose the exact year, make, model and engine in the finder below.") }
     var oilFinderWebView by remember { mutableStateOf<WebView?>(null) }
+    var oilFinderUrl by remember { mutableStateOf("https://oileyes.com/finder/") }
     var oilImportNote by remember { mutableStateOf("") }
     var oilViscosity by remember { mutableStateOf(prefs.getString("oil_viscosity_$vinValue", "") ?: "") }
     var oilCapacity by remember { mutableStateOf(prefs.getString("oil_capacity_$vinValue", "") ?: "") }
@@ -110,12 +111,15 @@ private fun ChuckApp(context: Context) {
     fun searchOilOnline() {
         val vehicle = vehicleSummary.ifBlank { VinTools.summary(vinValue) }
         val query = "$vehicle $vinValue exact engine oil viscosity refill capacity with filter OEM specification API ILSAC oil filter manufacturer source Canada"
-        val url = "https://www.google.com/search?q=" + android.net.Uri.encode(query)
-        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+        oilFinderUrl = "https://www.google.com/search?q=" + android.net.Uri.encode(query)
+        oilFinderOpen = true
+        oilFinderStatus = "Loading web results inside CHUK…"
     }
     fun openOilEyesFinder() {
+        oilFinderUrl = "https://oileyes.com/finder/"
         oilFinderOpen = true
         oilFinderStatus = "Loading OilEyes inside CHUK…"
+        oilFinderWebView?.loadUrl(oilFinderUrl)
     }
     fun importOilEyesResult() {
         val browser = oilFinderWebView
@@ -387,10 +391,13 @@ private fun ChuckApp(context: Context) {
                                                 }
                                             }
                                             oilFinderWebView = this
-                                            loadUrl("https://oileyes.com/finder/")
+                                            loadUrl(oilFinderUrl)
                                         }
                                     },
-                                    update = { oilFinderWebView = it }
+                                    update = { view ->
+                                        oilFinderWebView = view
+                                        if (view.url != oilFinderUrl) view.loadUrl(oilFinderUrl)
+                                    }
                                 )
                                 Text(oilFinderStatus, color = Muted, fontSize = 10.sp)
                                 Button(onClick = { importOilEyesResult() }, modifier = Modifier.fillMaxWidth(),
