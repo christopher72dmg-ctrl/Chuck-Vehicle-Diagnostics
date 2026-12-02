@@ -84,12 +84,13 @@ private fun ChuckApp(context: Context) {
         val savedType = prefs.getString("oil_type_$vin", "") ?: ""
         val savedInterval = prefs.getString("oil_interval_$vin", "") ?: ""
         val vehicle = (vehicleSummary + " " + VinTools.summary(vin)).uppercase()
+            .replace(Regex("\\s+"), " ").trim()
+        // Match against the completed NHTSA VIN description as well as the local VIN summary.
         // 2011 Grand Caravan 3.6L factory guide: SAE 5W-30, 6 US qt / 5.6 L with filter,
         // API-certified oil meeting Chrysler MS-6395. WIX catalog fitment: 57526.
-        val is2011Caravan = vehicle.contains("2011 DODGE GRAND CARAVAN") &&
-            (vehicle.contains("3.6 L") || vehicle.contains("3.6L"))
-        val is2012Chrysler200 = vehicle.contains("2012 CHRYSLER 200") &&
-            (vehicle.contains("3.6 L") || vehicle.contains("3.6L"))
+        val has36L = vehicle.contains("3.6")
+        val is2011Caravan = vehicle.contains("2011 DODGE GRAND CARAVAN") && has36L
+        val is2012Chrysler200 = vehicle.contains("2012 CHRYSLER 200") && has36L
         val supported = is2011Caravan || is2012Chrysler200
         val defaultViscosity = if (supported) "SAE 5W-30" else ""
         val defaultCapacity = if (supported) "6 US qt (5.6 L), with filter" else ""
@@ -158,7 +159,11 @@ private fun ChuckApp(context: Context) {
         thread(name = "ChuckVinLookup") {
             val decoded = VinTools.decodeOnline(vin)
             if (!decoded.isNullOrBlank()) Handler(Looper.getMainLooper()).post {
-                if (vinValue == vin) vehicleSummary = decoded
+                if (vinValue == vin) {
+                    vehicleSummary = decoded
+                    // Re-run the oil reference after NHTSA supplies the actual model and engine.
+                    loadOilReference(vin)
+                }
             }
         }
     }
