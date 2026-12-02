@@ -366,7 +366,7 @@ private fun ChuckApp(context: Context) {
                                     modifier = Modifier.weight(1f), contentPadding = PaddingValues(5.dp)) {
                                     Text("SEARCH WEB", fontSize = 10.sp)
                                 }
-                                OutlinedButton(onClick = { openOilEyesFinder() },
+                                OutlinedButton(onClick = { if (oilFinderOpen) oilFinderOpen = false else openOilEyesFinder() },
                                     modifier = Modifier.weight(1f), contentPadding = PaddingValues(5.dp)) {
                                     Text(if (oilFinderOpen) "HIDE FINDER" else "OILEYES FINDER", fontSize = 10.sp)
                                 }
