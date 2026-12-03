@@ -172,12 +172,8 @@ private fun ChuckApp(context: Context) {
                 } else {
                     oilPageText = resultText
                     val viscosity = Regex("(?i)\\b(?:SAE\\s*)?(?:0W|5W|10W|15W|20W|25W)-\\d{2}\\b").find(resultText)?.value.orEmpty()
-                    // Accept a capacity only when its number immediately follows an explicit oil-capacity label.
-                    // This prevents nearby engine displacement (for example, 3.6 L) from being mistaken for oil volume.
-                    val capacity = resultText.lineSequence().mapNotNull { line ->
-                        Regex("(?i)(?:oil capacity|refill capacity|capacity with filter|oil change capacity)(?:\\s+with filter)?\\s*(?:(?:is|:|-)\\s*)?(\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?))")
-                            .find(line)?.groupValues?.getOrNull(1)
-                    }.firstOrNull().orEmpty()
+                    // Use the same labelled-capacity parser as the hidden WebView and OilEyes import.
+                    val capacity = extractOilCapacity(resultText)
                     val wix = Regex("(?i)\\bWIX\\s*(?:filter\\s*)?(?:part\\s*)?#?\\s*\\d{4,5}\\b").find(resultText)?.value.orEmpty()
                     val foundOilType = Regex("(?i)\\b(?:API\\s*(?:SP|SN|SM|SL)|ILSAC\\s*GF-\\d[A-Z]?)\\b").find(resultText)?.value.orEmpty()
                     val spec = Regex("(?i)\\b(?:MS-\\d{4,5}|dexos\\s*[12](?:\\s*Gen\\s*\\d)?)\\b").find(resultText)?.value.orEmpty()
@@ -215,7 +211,7 @@ private fun ChuckApp(context: Context) {
             } else {
                 oilPageText = pageText
                 val viscosity = oilTextValue(pageText, listOf("viscosity", "SAE grade", "oil grade"))
-                val capacity = oilTextValue(pageText, listOf("capacity with filter", "refill capacity", "oil change capacity", "capacity"))
+                val capacity = extractOilCapacity(pageText)
                 val spec = oilTextValue(pageText, listOf("performance standard", "manufacturer specification", "oil specification", "approval"))
                 val filter = oilTextValue(pageText, listOf("WIX filter", "WIX part number"))
                 if (viscosity.isNotBlank()) oilViscosity = viscosity
@@ -417,12 +413,8 @@ private fun ChuckApp(context: Context) {
                                     oilPageText = pageText
                                     val lines = pageText.lines().map { it.trim() }.filter { it.isNotBlank() }
                                     val viscosity = Regex("(?i)\\b(?:SAE\\s*)?(?:0W|5W|10W|15W|20W|25W)-\\d{2}\\b").find(pageText)?.value.orEmpty()
-                                    val capacityLine = lines.firstOrNull {
-                                        Regex("(?i)(oil capacity|refill capacity|capacity with filter|with filter)").containsMatchIn(it) &&
-                                            Regex("(?i)\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?)").containsMatchIn(it)
-                                    }.orEmpty()
-                                    val capacity = Regex("(?i)(?:oil capacity|refill capacity|capacity with filter|oil change capacity)(?:\\s+with filter)?\\s*(?:is|:|-)\\s*(\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?))")
-                                        .find(capacityLine)?.groupValues?.getOrNull(1).orEmpty()
+                                    // Parse the full extracted text, not just one search-result line.
+                                    val capacity = extractOilCapacity(pageText)
                                     val wix = Regex("(?i)\\bWIX\\s*(?:filter\\s*)?(?:part\\s*)?#?\\s*\\d{4,5}\\b").find(pageText)?.value.orEmpty()
                                     val foundOilType = Regex("(?i)\\b(?:API\\s*(?:SP|SN|SM|SL)|ILSAC\\s*GF-\\d[A-Z]?)\\b").find(pageText)?.value.orEmpty()
                                     val spec = Regex("(?i)\\b(?:MS-\\d{4,5}|dexos\\s*[12](?:\\s*Gen\\s*\\d)?)\\b").find(pageText)?.value.orEmpty()
@@ -584,6 +576,17 @@ private fun ChuckApp(context: Context) {
             }
         }
     }
+}
+
+
+ // Oil capacity must follow an explicit oil-capacity label. The short bounded gap
+ // allows punctuation and wording such as "with filter", but avoids treating an
+ // unrelated engine displacement elsewhere in the search result as oil volume.
+private fun extractOilCapacity(text: String): String {
+    val pattern = Regex(
+        """(?i)\b(?:oil\s+capacity|refill\s+capacity|capacity\s+with\s+filter|oil\s+change\s+capacity)(?:\s*\(\s*with\s+filter\s*\))?\b[^\d]{0,32}(\d+(?:[.,]\d+)?\s*(?:L\b|litres?\b|liters?\b|qt\b|quarts?\b))"""
+    )
+    return pattern.find(text)?.groupValues?.getOrNull(1)?.trim().orEmpty()
 }
 
 private fun oilTextValue(page: String, labels: List<String>): String {
