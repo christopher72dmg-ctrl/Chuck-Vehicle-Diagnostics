@@ -175,7 +175,7 @@ private fun ChuckApp(context: Context) {
                     // Accept a capacity only when its number immediately follows an explicit oil-capacity label.
                     // This prevents nearby engine displacement (for example, 3.6 L) from being mistaken for oil volume.
                     val capacity = resultText.lineSequence().mapNotNull { line ->
-                        Regex("(?i)(?:oil capacity|refill capacity|capacity with filter|oil change capacity)(?:\\s+with filter)?\\s*(?:is|:|-)\\s*(\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?))")
+                        Regex("(?i)(?:oil capacity|refill capacity|capacity with filter|oil change capacity)(?:\\s+with filter)?\\s*(?:(?:is|:|-)\\s*)?(\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?))")
                             .find(line)?.groupValues?.getOrNull(1)
                     }.firstOrNull().orEmpty()
                     val wix = Regex("(?i)\\bWIX\\s*(?:filter\\s*)?(?:part\\s*)?#?\\s*\\d{4,5}\\b").find(resultText)?.value.orEmpty()
