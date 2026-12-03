@@ -114,12 +114,62 @@ private fun ChuckApp(context: Context) {
             oilFinderStatus = "Read or scan a VIN before looking up oil specifications."
             return
         }
-        val vehicle = vehicleSummary.ifBlank { VinTools.summary(vinValue) }
-        val query = "$vehicle $vinValue exact engine oil viscosity refill capacity with filter OEM specification API ILSAC WIX filter change interval"
-        oilFinderUrl = "https://www.google.com/search?q=" + android.net.Uri.encode(query)
+        val vinForLookup = vinValue
+        val vehicle = vehicleSummary.ifBlank { VinTools.summary(vinForLookup) }
+        val query = "$vehicle $vinForLookup exact engine oil viscosity refill capacity with filter OEM specification API ILSAC WIX filter change interval"
         oilFinderOpen = true
-        oilFinderStatus = "Searching reference sources in the background…"
-        oilFinderWebView?.loadUrl(oilFinderUrl)
+        oilFinderStatus = "Checking reference sources quietly in the background…"
+        thread(name = "ChuckOilLookup") {
+            var connection: java.net.HttpURLConnection? = null
+            val resultText = try {
+                val url = java.net.URL("https://www.google.com/search?q=" + android.net.Uri.encode(query))
+                connection = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 9000
+                    readTimeout = 12000
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+                    setRequestProperty("Accept-Language", "en-CA,en;q=0.9")
+                }
+                if (connection.responseCode !in 200..299) "" else {
+                    val html = connection.inputStream.bufferedReader().use { it.readText() }
+                    html.replace(Regex("(?is)<script[^>]*>.*?</script>|<style[^>]*>.*?</style>"), " ")
+                        .replace(Regex("(?i)<br\\s*/?>|</(div|p|li|h[1-6])>"), "\\n")
+                        .replace(Regex("<[^>]+>"), " ")
+                        .replace("&nbsp;", " ").replace("&#39;", "'").replace("&quot;", "\\\"")
+                        .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                        .replace(Regex("\\s+"), " ").trim()
+                }
+            } catch (_: Exception) {
+                ""
+            } finally {
+                connection?.disconnect()
+            }
+            Handler(Looper.getMainLooper()).post {
+                oilFinderOpen = false
+                if (vinValue != vinForLookup) return@post
+                if (resultText.isBlank()) {
+                    oilFinderStatus = "Background lookup could not reach the reference search. No values were guessed; try again or enter verified data."
+                } else {
+                    oilPageText = resultText
+                    val viscosity = Regex("(?i)\\b(?:SAE\\s*)?(?:0W|5W|10W|15W|20W|25W)-\\d{2}\\b").find(resultText)?.value.orEmpty()
+                    val capacityMatch = Regex("(?i)(?:oil capacity|refill capacity|capacity with filter|with filter)[^.;]{0,90}?(\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?))").find(resultText)
+                    val capacity = capacityMatch?.groupValues?.getOrNull(1).orEmpty()
+                    val wix = Regex("(?i)\\bWIX\\s*(?:filter\\s*)?(?:part\\s*)?#?\\s*\\d{4,5}\\b").find(resultText)?.value.orEmpty()
+                    val foundOilType = Regex("(?i)\\b(?:API\\s*(?:SP|SN|SM|SL)|ILSAC\\s*GF-\\d[A-Z]?)\\b").find(resultText)?.value.orEmpty()
+                    val spec = Regex("(?i)\\b(?:MS-\\d{4,5}|dexos\\s*[12](?:\\s*Gen\\s*\\d)?)\\b").find(resultText)?.value.orEmpty()
+                    if (viscosity.isNotBlank()) oilViscosity = viscosity.uppercase()
+                    if (capacity.isNotBlank()) oilCapacity = capacity
+                    if (wix.isNotBlank()) wixFilter = wix.uppercase()
+                    if (foundOilType.isNotBlank()) oilType = foundOilType
+                    if (spec.isNotBlank()) oilSpec = spec.uppercase()
+                    val found = listOf(viscosity, capacity, wix, foundOilType, spec).count { it.isNotBlank() }
+                    oilFinderStatus = if (found > 0)
+                        "Background search found $found possible field(s). Verify the exact engine and source before saving."
+                    else
+                        "Search completed, but no dependable oil values were identified. Nothing was guessed; use EDIT OIL DATA for confirmed specifications."
+                }
+            }
+        }
     }
     fun openOilEyesFinder() {
         oilFinderUrl = "https://oileyes.com/finder/"
@@ -185,9 +235,12 @@ private fun ChuckApp(context: Context) {
                 if (vinValue == vin) {
                     if (!decoded.isNullOrBlank()) {
                         vehicleSummary = decoded
-                        // Re-run the vehicle-specific reference after NHTSA supplies the model and engine.
+                        // Load any saved VIN-specific reference, then quietly search if key oil fields are still missing.
                         loadOilReference(vin)
                         vinStatus = "Vehicle details decoded from the NHTSA VIN database."
+                        if (oilViscosity.isBlank() || oilCapacity.isBlank() || wixFilter.isBlank()) {
+                            searchOilOnline()
+                        }
                     } else {
                         vinStatus = "VIN is valid, but the online decoder did not return vehicle details. Check internet access or try again."
                     }
