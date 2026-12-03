@@ -446,6 +446,9 @@ private fun ChuckApp(context: Context) {
                     InfoLine("Oil type", oilType)
                     InfoLine("Specification", oilSpec)
                     InfoLine("Change interval", oilInterval)
+                    if (oilFinderStatus.isNotBlank()) {
+                        Text(oilFinderStatus, color = if (oilFinderStatus.startsWith("Background search found")) Accent else Muted, fontSize = 10.sp)
+                    }
                     Text(if (oilViscosity.isBlank() && oilCapacity.isBlank() && wixFilter.isBlank())
                         "No verified oil reference matched this VIN. Use EDIT OIL DATA to enter confirmed specifications."
                         else "Confirm the oil-filler-cap grade and owner's guide before servicing. Check the dipstick after filling.",
