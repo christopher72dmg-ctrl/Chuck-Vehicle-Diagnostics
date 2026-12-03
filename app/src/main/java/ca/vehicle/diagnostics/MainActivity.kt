@@ -150,7 +150,8 @@ private fun ChuckApp(context: Context) {
             }
             val queries = listOf(
                 "\"$vinForLookup\" engine oil viscosity capacity",
-                "\"$vehicle\" oil capacity with filter viscosity WIX filter",
+                "\"$vehicle\" oil capacity with filter viscosity WIX oil filter",
+                "\"$vehicle\" WIX oil filter part number exact engine",
                 "$vehicle owner's manual engine oil grade capacity"
             )
             val chunks = mutableListOf<String>()
@@ -174,7 +175,7 @@ private fun ChuckApp(context: Context) {
                     val viscosity = Regex("(?i)\\b(?:SAE\\s*)?(?:0W|5W|10W|15W|20W|25W)-\\d{2}\\b").find(resultText)?.value.orEmpty()
                     // Use the same labelled-capacity parser as the hidden WebView and OilEyes import.
                     val capacity = extractOilCapacity(resultText)
-                    val wix = Regex("(?i)\\bWIX\\s*(?:filter\\s*)?(?:part\\s*)?#?\\s*\\d{4,5}\\b").find(resultText)?.value.orEmpty()
+                    val wix = extractWixFilter(resultText)
                     val foundOilType = Regex("(?i)\\b(?:API\\s*(?:SP|SN|SM|SL)|ILSAC\\s*GF-\\d[A-Z]?)\\b").find(resultText)?.value.orEmpty()
                     val spec = Regex("(?i)\\b(?:MS-\\d{4,5}|dexos\\s*[12](?:\\s*Gen\\s*\\d)?)\\b").find(resultText)?.value.orEmpty()
                     if (viscosity.isNotBlank()) oilViscosity = viscosity.uppercase()
@@ -213,7 +214,7 @@ private fun ChuckApp(context: Context) {
                 val viscosity = oilTextValue(pageText, listOf("viscosity", "SAE grade", "oil grade"))
                 val capacity = extractOilCapacity(pageText)
                 val spec = oilTextValue(pageText, listOf("performance standard", "manufacturer specification", "oil specification", "approval"))
-                val filter = oilTextValue(pageText, listOf("WIX filter", "WIX part number"))
+                val filter = extractWixFilter(pageText)
                 if (viscosity.isNotBlank()) oilViscosity = viscosity
                 if (capacity.isNotBlank()) oilCapacity = capacity
                 if (spec.isNotBlank()) oilSpec = spec
@@ -415,7 +416,7 @@ private fun ChuckApp(context: Context) {
                                     val viscosity = Regex("(?i)\\b(?:SAE\\s*)?(?:0W|5W|10W|15W|20W|25W)-\\d{2}\\b").find(pageText)?.value.orEmpty()
                                     // Parse the full extracted text, not just one search-result line.
                                     val capacity = extractOilCapacity(pageText)
-                                    val wix = Regex("(?i)\\bWIX\\s*(?:filter\\s*)?(?:part\\s*)?#?\\s*\\d{4,5}\\b").find(pageText)?.value.orEmpty()
+                                    val wix = extractWixFilter(pageText)
                                     val foundOilType = Regex("(?i)\\b(?:API\\s*(?:SP|SN|SM|SL)|ILSAC\\s*GF-\\d[A-Z]?)\\b").find(pageText)?.value.orEmpty()
                                     val spec = Regex("(?i)\\b(?:MS-\\d{4,5}|dexos\\s*[12](?:\\s*Gen\\s*\\d)?)\\b").find(pageText)?.value.orEmpty()
                                     val intervalLine = lines.firstOrNull {
@@ -587,6 +588,17 @@ private fun extractOilCapacity(text: String): String {
         """(?i)\b(?:oil\s+capacity|refill\s+capacity|capacity\s+with\s+filter|oil\s+change\s+capacity)(?:\s*\(\s*with\s+filter\s*\))?\b[^\d]{0,32}(\d+(?:[.,]\d+)?\s*(?:L\b|litres?\b|liters?\b|qt\b|quarts?\b))"""
     )
     return pattern.find(text)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+}
+
+// Accept a WIX catalogue number only when it is explicitly attached to the WIX name.
+ // Preserve common suffixes such as XP; never mistake an unlabelled number for a filter.
+private fun extractWixFilter(text: String): String {
+    val pattern = Regex(
+        """(?i)\bWIX\b(?:\s+(?:oil\s+)?filter)?\s*(?:part\s*(?:number|no\.?)?\s*)?[:#-]?\s*(\d{4,5}(?:\s*(?:XP|XE))?)\b"""
+    )
+    val match = pattern.find(text) ?: return ""
+    val number = match.groupValues.getOrNull(1)?.replace(Regex("\s+"), "")?.uppercase().orEmpty()
+    return if (number.isBlank()) "" else "WIX $number"
 }
 
 private fun oilTextValue(page: String, labels: List<String>): String {
