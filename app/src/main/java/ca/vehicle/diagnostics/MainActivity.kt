@@ -597,7 +597,7 @@ private fun extractWixFilter(text: String): String {
         """(?i)\bWIX\b(?:\s+(?:oil\s+)?filter)?\s*(?:part\s*(?:number|no\.?)?\s*)?[:#-]?\s*(\d{4,5}(?:\s*(?:XP|XE))?)\b"""
     )
     val match = pattern.find(text) ?: return ""
-    val number = match.groupValues.getOrNull(1)?.replace(Regex("\s+"), "")?.uppercase().orEmpty()
+    val number = match.groupValues.getOrNull(1)?.replace(Regex("\\s+"), "")?.uppercase().orEmpty()
     return if (number.isBlank()) "" else "WIX $number"
 }
 
