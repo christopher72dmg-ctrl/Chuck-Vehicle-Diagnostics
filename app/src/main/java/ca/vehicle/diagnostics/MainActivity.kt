@@ -139,7 +139,8 @@ private fun ChuckApp(context: Context) {
                             .replace("&nbsp;", " ").replace("&#39;", "'").replace("&quot;", "\"")
                             .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
                             .replace("&#x27;", "'").replace("&ndash;", "-").replace("&mdash;", "-")
-                            .replace(Regex("\\s+"), " ").trim()
+                            .replace(Regex("[ \\t\\x0B\\f]+"), " ")
+                            .replace(Regex(" *\\n *"), "\\n").trim()
                     }
                 } catch (_: Exception) {
                     ""
@@ -171,8 +172,12 @@ private fun ChuckApp(context: Context) {
                 } else {
                     oilPageText = resultText
                     val viscosity = Regex("(?i)\\b(?:SAE\\s*)?(?:0W|5W|10W|15W|20W|25W)-\\d{2}\\b").find(resultText)?.value.orEmpty()
-                    val capacityMatch = Regex("(?i)(?:oil capacity|refill capacity|capacity with filter|with filter|oil change capacity)[^.;]{0,120}?(\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?))").find(resultText)
-                    val capacity = capacityMatch?.groupValues?.getOrNull(1).orEmpty()
+                    // Accept a capacity only when its number immediately follows an explicit oil-capacity label.
+                    // This prevents nearby engine displacement (for example, 3.6 L) from being mistaken for oil volume.
+                    val capacity = resultText.lineSequence().mapNotNull { line ->
+                        Regex("(?i)(?:oil capacity|refill capacity|capacity with filter|oil change capacity)(?:\\s+with filter)?\\s*(?:is|:|-)\\s*(\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?))")
+                            .find(line)?.groupValues?.getOrNull(1)
+                    }.firstOrNull().orEmpty()
                     val wix = Regex("(?i)\\bWIX\\s*(?:filter\\s*)?(?:part\\s*)?#?\\s*\\d{4,5}\\b").find(resultText)?.value.orEmpty()
                     val foundOilType = Regex("(?i)\\b(?:API\\s*(?:SP|SN|SM|SL)|ILSAC\\s*GF-\\d[A-Z]?)\\b").find(resultText)?.value.orEmpty()
                     val spec = Regex("(?i)\\b(?:MS-\\d{4,5}|dexos\\s*[12](?:\\s*Gen\\s*\\d)?)\\b").find(resultText)?.value.orEmpty()
@@ -416,7 +421,8 @@ private fun ChuckApp(context: Context) {
                                         Regex("(?i)(oil capacity|refill capacity|capacity with filter|with filter)").containsMatchIn(it) &&
                                             Regex("(?i)\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?)").containsMatchIn(it)
                                     }.orEmpty()
-                                    val capacity = Regex("(?i)\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?)(?:\\s*\\([^)]*\\))?").find(capacityLine)?.value.orEmpty()
+                                    val capacity = Regex("(?i)(?:oil capacity|refill capacity|capacity with filter|oil change capacity)(?:\\s+with filter)?\\s*(?:is|:|-)\\s*(\\d+(?:\\.\\d+)?\\s*(?:L|litres?|liters?|qt|quarts?))")
+                                        .find(capacityLine)?.groupValues?.getOrNull(1).orEmpty()
                                     val wix = Regex("(?i)\\bWIX\\s*(?:filter\\s*)?(?:part\\s*)?#?\\s*\\d{4,5}\\b").find(pageText)?.value.orEmpty()
                                     val foundOilType = Regex("(?i)\\b(?:API\\s*(?:SP|SN|SM|SL)|ILSAC\\s*GF-\\d[A-Z]?)\\b").find(pageText)?.value.orEmpty()
                                     val spec = Regex("(?i)\\b(?:MS-\\d{4,5}|dexos\\s*[12](?:\\s*Gen\\s*\\d)?)\\b").find(pageText)?.value.orEmpty()
