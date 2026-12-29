@@ -58,6 +58,8 @@ private fun ChuckApp(context: Context) {
     var rpmValue by remember { mutableStateOf("—") }
     var coolantValue by remember { mutableStateOf("—") }
     var voltsValue by remember { mutableStateOf("—") }
+    var confirmCodes by remember { mutableStateOf<List<String>?>(null) }
+    var clearing by remember { mutableStateOf(false) }
     var codeBusy by remember { mutableStateOf(false) }
     var codeStatus by remember { mutableStateOf("Stored trouble codes have not been read.") }
     var codeResultOk by remember { mutableStateOf(false) }
@@ -299,7 +301,7 @@ private fun ChuckApp(context: Context) {
                             }
                         },
                         modifier = Modifier.weight(1f)
-                    ) { Text(if (codeBusy) "SCANNING…" else "READ CODES") }
+                    ) { Text(if (clearing) "CLEARING…" else if (codeBusy) "SCANNING…" else "READ CODES") }
                     Button(
                         enabled = adapterConnected && (liveRunning || idle),
                         onClick = {
@@ -333,6 +335,12 @@ private fun ChuckApp(context: Context) {
                             Text(if (adapterConnected) "Stored engine codes" else "Connect to scan, or enter a code below.", color = Accent)
                             if (codeBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                             if (adapterConnected) Text(codeStatus, color = if (codeResultOk || codeBusy) Color.White else Color(0xFFFFA798))
+                            if (adapterConnected && codeResultOk && storedCodes.isNotEmpty()) {
+                                Button(enabled = idle, modifier = Modifier.fillMaxWidth(),
+                                    onClick = { confirmCodes = storedCodes.toList() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFB89A), contentColor = Ink)
+                                ) { Text("CLEAR CODES") }
+                            }
                             storedCodes.forEach { CodeDetail(it) }
                             OutlinedTextField(
                                 value = enteredCode,
@@ -438,6 +446,46 @@ private fun ChuckApp(context: Context) {
                     dismissButton = { TextButton(onClick = { showOilEditor = false; loadOilReference(vinValue) }) { Text("CANCEL") } }
                 )
             }
+            confirmCodes?.let { snapshot ->
+                AlertDialog(
+                    onDismissRequest = { confirmCodes = null },
+                    title = { Text("Clear all emissions codes?") },
+                    text = {
+                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(snapshot.joinToString())
+                            Text("Park first. Ignition ON, engine OFF.")
+                            Text("This erases freeze-frame data and resets emissions readiness. ABS and permanent codes stay.")
+                            Text("Continue?")
+                        }
+                    },
+                    dismissButton = { TextButton(onClick = { confirmCodes = null }) { Text("NO") } },
+                    confirmButton = {
+                        TextButton(enabled = idle && adapterConnected && !clearing, onClick = {
+                            if (confirmCodes != null && !codeBusy) {
+                                confirmCodes = null
+                                clearing = true
+                                codeBusy = true
+                                codeResultOk = false
+                                codeStatus = "Checking codes and RPM before clearing…"
+                                thread(name = "ChuckClearCodes") {
+                                    val result = try {
+                                        WifiElm327.clearEmissionsCodes(context, snapshot)
+                                    } catch (e: Exception) {
+                                        ElmTroubleCodeResult(false, "Clear status unknown. Read codes again.")
+                                    }
+                                    Handler(Looper.getMainLooper()).post {
+                                        storedCodes = result.codes
+                                        codeResultOk = result.success
+                                        codeStatus = result.message + "\nBefore request: " + snapshot.joinToString()
+                                        clearing = false
+                                        codeBusy = false
+                                    }
+                                }
+                            }
+                        }) { Text("YES") }
+                    }
+                )
+            }
             if (showClearInfoConfirm) {
                 AlertDialog(
                     onDismissRequest = { showClearInfoConfirm = false },
@@ -478,7 +526,7 @@ private fun ChuckApp(context: Context) {
                     onDismissRequest = { showInfoDialog = false },
                     title = { Text("About Chuck") },
                     text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-                        Text("Join the adapter Wi-Fi and tap Connect. Read VIN also offers camera and keyboard entry. VIN decoding uses NHTSA. Oil references stay on this device. Clear Info never erases vehicle codes.")
+                        Text("Join the adapter Wi-Fi and tap Connect. Read VIN also offers camera and keyboard entry. VIN decoding uses NHTSA. Oil references stay on this device. Clear Info only resets the display. Clear Codes requests an emissions reset after confirmation.")
                         TextButton(enabled = idle, onClick = { showInfoDialog = false; page = "Notes" }) { Text("Symptoms & notes") }
                         TextButton(enabled = idle, onClick = { showInfoDialog = false; context.startActivity(Intent(context, DeviceBenchActivity::class.java)) }) { Text("Device bench test") }
                     } },
