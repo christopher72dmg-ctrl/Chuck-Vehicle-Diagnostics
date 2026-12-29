@@ -53,6 +53,7 @@ private fun ChuckApp(context: Context) {
     var adapterConnected by remember { mutableStateOf(false) }
     var liveBusy by remember { mutableStateOf(false) }
     var liveRunning by remember { mutableStateOf(false) }
+    var sample by remember { mutableStateOf<ElmLiveDataResult?>(null) }
     var liveUpdated by remember { mutableStateOf("") }
     var liveStatus by remember { mutableStateOf("Live readings have not been requested yet.") }
     var rpmValue by remember { mutableStateOf("—") }
@@ -124,6 +125,7 @@ private fun ChuckApp(context: Context) {
                     rpmValue = result.rpm
                     coolantValue = result.coolant
                     voltsValue = result.volts
+                    sample = result.takeIf { it.success }
                     liveStatus = result.message
                     liveUpdated = if (!result.success) "" else java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
                     } finally { liveBusy = false }
@@ -162,7 +164,7 @@ private fun ChuckApp(context: Context) {
             rpmValue = "—"
             coolantValue = "—"
             voltsValue = "—"
-            liveUpdated = ""
+            liveUpdated = ""; sample = null
             liveStatus = "Ready for live data."
             complaint = ""
             investigation = ""
@@ -189,6 +191,31 @@ private fun ChuckApp(context: Context) {
             .setPrimaryClip(ClipData.newPlainText(label, value))
     }
     val vehicle = compactVehicle(vehicleSummary)
+    val sharedCause = when {
+        "P0457" in storedCodes && "P0456" in storedCodes -> "One EVAP leak could explain both codes. Check the cap seal and filler neck first, then hoses and purge sealing."
+        "P0171" in storedCodes && "P0174" in storedCodes -> "Both banks lean. Check shared intake leaks, air measurement and fuel delivery before suspecting both oxygen sensors."
+        else -> ""
+    }
+    val reference = "Cold soak • Coolant and intake air should be close to ambient before starting.\nKey on, engine off • MAP should be close to barometric pressure.\nWarm gasoline • Look for changing upstream narrowband O₂ voltage in closed loop. These snapshots are too slow to judge switching speed."
+    val cycle = "Drive cycles • Incomplete means the test has not finished. Check again after normal driving and an overnight soak. EVAP may need a particular fuel level and temperature. Exact conditions vary by vehicle. Clearing restarts readiness."
+    fun copyReport() {
+        copy("CHUCK report", buildString {
+            appendLine(vehicle)
+            appendLine("VIN: ${vinValue.ifBlank { "unavailable" }} • $vinSource")
+            appendLine(java.util.Date().toString())
+            appendLine(codeStatus)
+            storedCodes.forEach { appendLine("$it • ${definition(it)}") }
+            if (sharedCause.isNotEmpty()) appendLine(sharedCause)
+            if (complaint.isNotBlank()) appendLine("Complaint: $complaint")
+            sample?.let { s ->
+                appendLine("Last sample $liveUpdated • ${s.rpm} rpm • coolant ${s.coolant} • ${s.volts}")
+                s.readings.forEach { (key,value) -> appendLine("$key: $value") }
+                s.tips.forEach { appendLine(it) }
+                appendLine(reference)
+                appendLine(cycle)
+            }
+        })
+    }
     val vinActions: @Composable () -> Unit = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = idle, onClick = { entry = ""; manual = true }, modifier = Modifier.weight(1f)) { Text("ENTER VIN") }
@@ -232,7 +259,7 @@ private fun ChuckApp(context: Context) {
                         rpmValue = "—"
                         coolantValue = "—"
                         voltsValue = "—"
-                        liveUpdated = ""
+                        liveUpdated = ""; sample = null
                         liveStatus = "Ready for live data."
                         if (vinValue.isNotBlank()) {
                             vinSource = if (VinTools.isValidVin(vinValue)) "SAVED • RECHECK" else "SAVED • UNVERIFIED"
@@ -318,6 +345,9 @@ private fun ChuckApp(context: Context) {
             }
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (page == "Codes" || page == "Live") {
+                        TextButton(enabled = !codeBusy, onClick = { copyReport() }) { Text("COPY REPORT + VIN") }
+                    }
                     when (page) {
                         "VIN" -> {
                             Text(if (adapterConnected) vinStatus else "Connect to read the VIN, or enter or scan it here.", color = Muted)
@@ -326,7 +356,7 @@ private fun ChuckApp(context: Context) {
                                 if (lookupNote.isNotEmpty()) Text(lookupNote, color = Muted)
                                 Row {
                                     TextButton(onClick = { copy("VIN", vinValue) }) { Text("Copy VIN") }
-                                    TextButton(onClick = { copy("Vehicle", "$vehicle\n$vinValue") }) { Text("Copy all") }
+                                    TextButton(onClick = { copyReport() }) { Text("Copy all") }
                                     TextButton(enabled = !lookingUp, onClick = { lookupVehicleDetails(vinValue) }) { Text("Retry lookup") }
                                 }
                             }
@@ -341,12 +371,13 @@ private fun ChuckApp(context: Context) {
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFB89A), contentColor = Ink)
                                 ) { Text("CLEAR CODES") }
                             }
+                            if (sharedCause.isNotBlank()) Text(sharedCause, color = Accent)
                             storedCodes.forEach { CodeDetail(it) }
                             OutlinedTextField(
                                 value = enteredCode,
                                 onValueChange = { enteredCode = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(5) },
                                 label = { Text("Offline code lookup") },
-                                placeholder = { Text("P0302") },
+                                placeholder = { Text("Enter code") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -360,6 +391,22 @@ private fun ChuckApp(context: Context) {
             }
                     Text(liveStatus, color = Muted, fontSize = 11.sp)
                     if (liveUpdated.isNotBlank()) Text("LAST UPDATED • $liveUpdated", color = Accent, fontSize = 10.sp)
+                            sample?.let { s ->
+                                s.tips.forEach { Text(it, color = Accent) }
+                                Text("Drive cycle", fontWeight = FontWeight.Bold)
+                                val monitors = s.readings.filterKeys { " • " in it }
+                                if (monitors.isEmpty()) Text("Monitor status unavailable.", color = Muted)
+                                monitors.forEach { (k,v) -> Text("$k\n$v") }
+                                Text(cycle, color = Muted, fontSize = 13.sp)
+                                Text("Sensor readings", fontWeight = FontWeight.Bold)
+                                s.readings.filterKeys { " • " !in it }.forEach { (k,v) ->
+                                    Row(Modifier.fillMaxWidth()) {
+                                        Text(k, Modifier.weight(1f), color = Muted)
+                                        Text(v, color = Color.White)
+                                    }
+                                }
+                                Text(reference, color = Muted, fontSize = 13.sp)
+                            }
                         }
                         "Oil" -> {
                             Text("Oil & filter", color = Accent, fontWeight = FontWeight.Bold)
@@ -378,7 +425,7 @@ private fun ChuckApp(context: Context) {
                                 if (rows.isNotEmpty()) Text("Confirm the vehicle and engine before service.", fontSize = 12.sp, color = Muted)
                                 Row {
                                     TextButton(onClick = { showOilEditor = true }) { Text(if (rows.isEmpty()) "Add details" else "Edit details") }
-                                    if (rows.isNotEmpty()) TextButton(onClick = { copy("Oil", vehicle + "\n" + rows.joinToString("\n") { it.first + ": " + it.second }) }) { Text("Copy") }
+                                    if (rows.isNotEmpty()) TextButton(onClick = { copy("Oil", "$vehicle\nVIN: $vinValue • $vinSource\n" + rows.joinToString("\n") { it.first + ": " + it.second }) }) { Text("Copy") }
                                 }
                                 if (rows.isEmpty() && !lookingUp) TextButton(onClick = { lookupVehicleDetails(vinValue) }) { Text("Check VIN with NHTSA") }
                             }
@@ -463,6 +510,8 @@ private fun ChuckApp(context: Context) {
                         TextButton(enabled = idle && adapterConnected && !clearing, onClick = {
                             if (confirmCodes != null && !codeBusy) {
                                 confirmCodes = null
+                                sample = null
+                                liveUpdated = ""
                                 clearing = true
                                 codeBusy = true
                                 codeResultOk = false
@@ -503,7 +552,7 @@ private fun ChuckApp(context: Context) {
                         vinStatus = "Vehicle VIN has not been requested."
                         liveRunning = false
                         liveBusy = false
-                        liveUpdated = ""
+                        liveUpdated = ""; sample = null
                         liveStatus = "Live readings have not been requested yet."
                         rpmValue = "—"
                         coolantValue = "—"
@@ -553,8 +602,7 @@ private fun compactVehicle(summary: String): String =
         String.format(java.util.Locale.US, "%.1f L", it.groupValues[1].toDouble())
     }.replace("FWD/Front-Wheel Drive", "FWD").replace("RWD/Rear-Wheel Drive", "RWD")
 
-@Composable
-private fun CodeDetail(code: String) {
+private fun definition(code: String): String {
     val number = code.drop(1).toIntOrNull()
     val detail = when {
         !code.matches(Regex("[PBCU][0-3][0-9A-F]{3}")) -> "Check the format, e.g. P0302."
@@ -571,6 +619,7 @@ private fun CodeDetail(code: String) {
             "P0171", "P0174" -> "Lean mixture, bank ${if (code == "P0171") 1 else 2}. Compare fuel trims at idle and under load. Check for unmetered air."
             "P0172", "P0175" -> "Rich mixture, bank ${if (code == "P0172") 1 else 2}. Check fuel trims, fuel pressure data and purge operation."
             "P0420", "P0430" -> "Low catalyst efficiency, bank ${if (code == "P0420") 1 else 2}. Review misfires, exhaust leaks and oxygen sensor data first."
+            "P0457" -> "EVAP leak. Check for a loose or missing fuel cap and inspect the seal."
             "P0442", "P0455", "P0456" -> "EVAP leak (${when (code) { "P0455" -> "large"; "P0456" -> "very small"; else -> "small" }}). Inspect filler seal, hoses and purge valve."
             "P0700" -> "Transmission controller requested the warning light. Read the transmission module for the underlying fault."
             "P0299" -> "Boost below target. Compare requested and actual boost and inspect charge-air hoses."
@@ -579,6 +628,12 @@ private fun CodeDetail(code: String) {
             else -> "No offline definition yet. Verify the vehicle, module and manufacturer description."
         }
     }
+    return detail
+}
+
+@Composable
+private fun CodeDetail(code: String) {
+    val detail = definition(code)
     Text(code, color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
     Text(detail, color = Color.White)
 }
