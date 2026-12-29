@@ -21,7 +21,9 @@ data class ElmLiveDataResult(
     val message: String,
     val rpm: String = "—",
     val coolant: String = "—",
-    val volts: String = "—"
+    val volts: String = "—",
+    val readings: Map<String,String> = emptyMap(),
+    val tips: List<String> = emptyList()
 )
 
 data class ElmTroubleCodeResult(
@@ -108,30 +110,31 @@ object WifiElm327 {
                 exchange(reader, output, "ATSP0")
                 exchange(reader, output, "ATCAF1")
 
-                // Give the ECU time to wake and answer each live PID.
-                val rpmResponse = exchange(reader, output, "010C", 15000)
-                val coolantResponse = exchange(reader, output, "0105", 5000)
-                val voltageResponse = exchange(reader, output, "0142", 5000)
-
-                val rpmBytes = responseBytes(rpmResponse, "410C", 2)
-                val coolantBytes = responseBytes(coolantResponse, "4105", 1)
-                val voltageBytes = responseBytes(voltageResponse, "4142", 2)
-
-                val rpm = rpmBytes?.let { ((it[0] * 256 + it[1]) / 4).toString() } ?: "—"
-                val coolant = coolantBytes?.let { (it[0] - 40).toString() + " °C" } ?: "—"
-                val volts = voltageBytes?.let { String.format(java.util.Locale.US, "%.2f V", (it[0] * 256 + it[1]) / 1000.0) } ?: "—"
-                val any = rpm != "—" || coolant != "—" || volts != "—"
-                val diagnostics = buildString {
-                    append("RPM: ").append(rpmResponse.ifBlank { "no response" })
-                    append(" | Coolant: ").append(coolantResponse.ifBlank { "no response" })
-                    append(" | Voltage: ").append(voltageResponse.ifBlank { "no response" })
-                }.take(500)
-                ElmLiveDataResult(
-                    any,
-                    if (any) "Live data received. Raw ECU replies: $diagnostics"
-                    else "No supported live values were decoded. Raw ECU replies: $diagnostics",
-                    rpm, coolant, volts
-                )
+                fun query(pid: Int, count: Int): List<IntArray> {
+                    val id = "%02X".format(pid)
+                    val reply = exchange(reader, output, "01$id", if (pid == 0) 15000 else 3500, lines = true)
+                    return reply.uppercase().lines().mapNotNull { line ->
+                        val hex = line.replace(" ", "").removePrefix("SEARCHING...")
+                        if (!hex.startsWith("41$id") || hex.length != 4 + count*2) null
+                        else hex.drop(4).chunked(2).map { it.toInt(16) }.toIntArray()
+                    }
+                }
+                val supported = mutableSetOf<Int>()
+                for (base in listOf(0,32,64)) {
+                    if (base > 0 && base !in supported) break
+                    for (mask in query(base,4)) for (i in 0..31) {
+                        if ((mask[i/8] and (128 shr (i%8))) != 0) supported.add(base+i+1)
+                    }
+                }
+                val data = mutableMapOf<Int,IntArray>()
+                val sizes = mapOf(1 to 4, 3 to 2, 12 to 2, 16 to 2, 31 to 2, 35 to 2, 49 to 2, 65 to 4, 66 to 2, 68 to 2)
+                for (pid in listOf(12,5,66,3,6,7,8,9,4,11,13,14,15,16,17,10,35,44,46,47,51,68,70,92,31,48,49,1,65) + (20..27) + (36..43) + (52..59)) {
+                    if (pid !in supported && pid !in listOf(12,5,66)) continue
+                    val size = when(pid) { in 20..27 -> 2; in 36..43, in 52..59 -> 4; else -> sizes[pid] ?: 1 }
+                    val values = query(pid,size).distinctBy { it.toList() }
+                    if (values.size == 1) data[pid] = values.first()
+                }
+                describeLive(data)
             }
         } catch (e: Exception) {
             ElmLiveDataResult(false, "Live-data request failed: ${e.message ?: "connection error"}")
@@ -365,7 +368,7 @@ object WifiElm327 {
         }.toIntArray()
     }
 
-    private fun exchange(reader: BufferedReader, output: OutputStream, command: String, timeoutMs: Long = 1400): String {
+    private fun exchange(reader: BufferedReader, output: OutputStream, command: String, timeoutMs: Long = 1400, lines: Boolean = false): String {
         output.write((command + "\r").toByteArray(Charsets.US_ASCII))
         output.flush()
         val result = StringBuilder()
@@ -379,13 +382,90 @@ object WifiElm327 {
                 val ch = reader.read()
                 if (ch < 0) break
                 if (ch == '>'.code) return result.toString().trim()
-                if (command == "03" && ch.toChar() == '\r') result.append('\n')
+                if ((command == "03" || lines) && ch.toChar() == '\r') result.append('\n')
                 if (ch.toChar() != '\r' && ch.toChar() != '\n') result.append(ch.toChar())
             } catch (_: Exception) {
                 break
             }
         }
-        if (command in listOf("03", "04", "010C")) return "Incomplete reply (timeout)"
+        if (command.startsWith("01") || command in listOf("03", "04")) return "Incomplete reply (timeout)"
         return result.toString().trim()
     }
+}
+
+internal fun describeLive(d: Map<Int,IntArray>): ElmLiveDataResult {
+    if (d.isEmpty()) return ElmLiveDataResult(false, "No unambiguous sensor replies. Check ignition and connection.")
+    val rows = linkedMapOf<String,String>()
+    val tips = mutableListOf<String>()
+    fun fmt(v: Double) = String.format(java.util.Locale.US, "%.1f", v)
+    fun word(b: IntArray) = b[0]*256+b[1]
+    fun bit(v: Int, i: Int) = (v and (1 shl i)) != 0
+    val rpm = d[12]?.let { (word(it)/4).toString() } ?: "—"
+    val coolant = d[5]?.let { "${it[0]-40} °C" } ?: "—"
+    val volts = d[66]?.let { fmt(word(it)/1000.0)+" V" } ?: "—"
+    val loop = d[3]?.get(0)
+    rows["Fuel system 1"] = when(loop) {
+        2 -> "Closed loop"; 1,4 -> "Open loop"; 8,16 -> "Feedback fault"; else -> "Unknown"
+    }
+    val gas = d[1]?.let { !bit(it[1],3) } == true
+    for (bank in 1..2) {
+        val first = 4+bank*2
+        fun trim(pid: Int) = d[pid]?.let { (it[0]-128)/1.28 }
+        val st = trim(first)
+        val lt = trim(first+1)
+        if (st != null) rows["Bank $bank short trim"] = fmt(st)+"%"
+        if (lt != null) rows["Bank $bank long trim"] = fmt(lt)+"%"
+        if (st == null || lt == null || !gas || loop != 2 || (d[5]?.get(0) ?: 0) < 110 || (rpm.toIntOrNull() ?: 0) < 400) continue
+        val total = st+lt
+        val hint = when {
+            total > 10 -> "Adding fuel. If this drops toward zero above idle, check intake and PCV leaks. If persistent, compare fuel pressure and air metering. Exhaust leaks and misfires can mimic lean O₂."
+            total < -10 -> "Removing fuel. Check purge flow, injector leakage, fuel pressure and coolant temperature plausibility."
+            else -> "Within the rough ±10% screening band. Watch the trend."
+        }
+        tips.add("Bank $bank combined trim ${fmt(total)}%. $hint")
+    }
+    if (tips.isEmpty()) tips.add("Compare trims on a warm gasoline engine in closed loop. Combined short and long trim should hover near zero. A single sample cannot identify a failed part.")
+    for ((p,b) in d) {
+        val a = b[0]
+        val percent = fmt(a*100.0/255)+"%"
+        when(p) {
+            4 -> rows["Calculated load"] = percent
+            10 -> rows["Fuel pressure"] = "${a*3} kPa"
+            11 -> rows["Manifold absolute"] = "$a kPa"
+            13 -> rows["Speed"] = "$a km/h"
+            14 -> rows["Timing advance"] = "${a/2.0-64}°"
+            15 -> rows["Intake air"] = "${a-40} °C"
+            16 -> rows["Airflow"] = "${word(b)/100.0} g/s"
+            17 -> rows["Throttle"] = percent
+            in 20..27 -> rows["O₂ slot ${p-19}"] = "${a/200.0} V"
+            31 -> rows["Engine run time"] = "${word(b)} s"
+            35 -> rows["Rail pressure"] = "${word(b)*10} kPa"
+            in 36..43, in 52..59 -> rows["Wideband ratio ${(p-36)%16+1}"] = "%.3f".format(word(b)/32768.0)
+            44 -> rows["Commanded EGR"] = percent
+            46 -> rows["Commanded purge"] = percent
+            47 -> rows["Fuel level"] = percent
+            48 -> rows["Warm-ups since clear"] = "$a"
+            49 -> rows["Since clear"] = "${word(b)} km"
+            51 -> rows["Barometric"] = "$a kPa"
+            68 -> rows["Commanded ratio"] = "%.3f".format(word(b)/32768.0)
+            70 -> rows["Ambient"] = "${a-40} °C"
+            92 -> rows["Oil temperature"] = "${a-40} °C"
+        }
+    }
+    for (p in listOf(1,65)) {
+        val b = d[p] ?: continue
+        val names = if (bit(b[1],3)) listOf("NMHC","NOx/SCR","","Boost","","Exhaust sensor","DPF","EGR/VVT")
+            else listOf("Catalyst","Heated catalyst","EVAP","Secondary air","A/C or GPF","O₂","O₂ heater","EGR/VVT")
+        val ready = mutableListOf<String>()
+        val waiting = mutableListOf<String>()
+        fun monitor(name: String, enabled: Boolean, incomplete: Boolean) {
+            if (enabled && name.isNotBlank()) (if (incomplete) waiting else ready).add(name)
+        }
+        listOf("Misfire","Fuel","Components").forEachIndexed { i,n -> monitor(n,bit(b[1],i),bit(b[1],i+4)) }
+        names.forEachIndexed { i,n -> monitor(n,bit(b[2],i),bit(b[3],i)) }
+        val scope = if (p == 1) "Since reset" else "This trip"
+        if (waiting.isNotEmpty()) rows["$scope • incomplete"] = waiting.joinToString()
+        if (ready.isNotEmpty()) rows["$scope • complete"] = ready.joinToString()
+    }
+    return ElmLiveDataResult(true,"Sequential readings • supported values only",rpm,coolant,volts,rows,tips)
 }
