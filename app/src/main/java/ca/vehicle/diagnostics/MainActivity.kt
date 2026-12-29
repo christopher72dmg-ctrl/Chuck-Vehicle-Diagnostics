@@ -65,7 +65,7 @@ private fun ChuckApp(context: Context) {
     val prefs = remember { context.getSharedPreferences("chuck_vehicle", Context.MODE_PRIVATE) }
     var vinValue by remember { mutableStateOf(prefs.getString("vin", "") ?: "") }
     var vinSource by remember { mutableStateOf(if (vinValue.isBlank()) "" else if (VinTools.isValidVin(vinValue)) "SAVED • RECHECK" else "SAVED • UNVERIFIED") }
-    var vehicleSummary by remember { mutableStateOf(if (vinValue.isBlank()) "" else VinTools.summary(vinValue)) }
+    var vehicleSummary by remember { mutableStateOf(if (vinValue.isBlank()) "" else (prefs.getString("vehicle_$vinValue", null) ?: VinTools.summary(vinValue))) }
     var showInfoDialog by remember { mutableStateOf(false) }
     var showClearInfoConfirm by remember { mutableStateOf(false) }
     var showOilEditor by remember { mutableStateOf(false) }
@@ -145,13 +145,22 @@ private fun ChuckApp(context: Context) {
             }
         }
     }
+    var lookingUp by remember { mutableStateOf(false) }
+    var lookupNote by remember { mutableStateOf("") }
+    var lookupId by remember { mutableStateOf(0) }
     fun lookupVehicleDetails(vin: String) {
+        val request = ++lookupId
+        lookingUp = true
+        lookupNote = "Checking NHTSA…"
         vehicleSummary = prefs.getString("vehicle_$vin", null) ?: VinTools.summary(vin)
         loadOilReference(vin)
         thread(name = "ChuckVinLookup") {
             val decoded = VinTools.decodeOnline(vin)
-            if (!decoded.isNullOrBlank()) Handler(Looper.getMainLooper()).post {
-                if (vinValue == vin) {
+            Handler(Looper.getMainLooper()).post {
+                if (request != lookupId || vinValue != vin) return@post
+                lookingUp = false
+                lookupNote = if (decoded.isNullOrBlank()) "No new details. Retry with internet access." else "NHTSA details saved for offline use."
+                if (!decoded.isNullOrBlank()) {
                     vehicleSummary = decoded
                     prefs.edit().putString("vehicle_$vin", decoded).apply()
                 }
@@ -443,7 +452,9 @@ private fun ChuckApp(context: Context) {
                             Text(vinSource, color = Muted, fontSize = 9.sp)
                         }
                         Text(vehicleSummary.ifBlank { VinTools.summary(vinValue) }, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                        Text(vinValue, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        if (lookupNote.isNotBlank()) Text(lookupNote, color = Muted, fontSize = 12.sp)
+                    TextButton(enabled = !lookingUp, onClick = { lookupVehicleDetails(vinValue) }) { Text("LOOK UP VIN ONLINE") }
+                    Text(vinValue, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
                                 (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
