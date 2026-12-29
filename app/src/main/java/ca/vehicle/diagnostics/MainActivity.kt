@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun ChuckApp(context: Context) {
+    var enteredCode by remember { mutableStateOf("") }
     var page by remember { mutableStateOf("Home") }
     var complaint by remember { mutableStateOf("") }
     var investigation by remember { mutableStateOf("Tell me what the vehicle is doing. We'll work through the evidence before suggesting parts.") }
@@ -273,9 +274,11 @@ private fun ChuckApp(context: Context) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        enabled = adapterConnected && idle,
+                        enabled = idle,
                         onClick = {
                             page = "Codes"
+                            enteredCode = ""
+                            if (adapterConnected) {
                             codeBusy = true
                             codeResultOk = false
                             storedCodes = emptyList()
@@ -292,6 +295,7 @@ private fun ChuckApp(context: Context) {
                                     storedCodes = result.codes
                                     codeStatus = (if (result.success) "COMPLETE • " else "FAILED • ") + result.message
                                 }
+                            }
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -326,10 +330,19 @@ private fun ChuckApp(context: Context) {
                             }
                         }
                         "Codes" -> {
-                            Text("Stored engine codes", color = Accent)
+                            Text(if (adapterConnected) "Stored engine codes" else "Connect to scan, or enter a code below.", color = Accent)
                             if (codeBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                            Text(codeStatus, color = if (codeResultOk || codeBusy) Color.White else Color(0xFFFFA798))
-                            storedCodes.forEach { Text(it, fontSize = 22.sp, color = Color.White) }
+                            if (adapterConnected) Text(codeStatus, color = if (codeResultOk || codeBusy) Color.White else Color(0xFFFFA798))
+                            storedCodes.forEach { CodeDetail(it) }
+                            OutlinedTextField(
+                                value = enteredCode,
+                                onValueChange = { enteredCode = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(5) },
+                                label = { Text("Offline code lookup") },
+                                placeholder = { Text("P0302") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (enteredCode.length == 5) CodeDetail(enteredCode)
                         }
                         "Live" -> {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -432,6 +445,7 @@ private fun ChuckApp(context: Context) {
                     text = { Text("This clears the VIN and current vehicle/live-data display. Saved oil and filter references for this VIN will remain saved. It will not erase trouble codes from the vehicle.") },
                     confirmButton = { TextButton(onClick = {
                         page = "Home"
+                        enteredCode = ""
                         complaint = ""
                         investigation = ""
                         prefs.edit().remove("vin").apply()
@@ -490,3 +504,33 @@ private fun compactVehicle(summary: String): String =
     Regex("""\b(\d+\.\d+)\s*L\b""").replace(summary) {
         String.format(java.util.Locale.US, "%.1f L", it.groupValues[1].toDouble())
     }.replace("FWD/Front-Wheel Drive", "FWD").replace("RWD/Rear-Wheel Drive", "RWD")
+
+@Composable
+private fun CodeDetail(code: String) {
+    val number = code.drop(1).toIntOrNull()
+    val detail = when {
+        !code.matches(Regex("[PBCU][0-3][0-9A-F]{3}")) -> "Check the format, e.g. P0302."
+        code == "P0300" -> "Random or multiple misfires. Compare cylinder counts, fuel trims and freeze-frame load."
+        code.startsWith("P") && number != null && number in 301..312 ->
+            "Cylinder ${number - 300} misfire. Compare ignition (gasoline), injector operation and compression with other cylinders."
+        code.startsWith("P") && number != null && number in 201..212 ->
+            "Cylinder ${number - 200} injector circuit. Inspect the connector and harness. Check for shared supply faults."
+        code.startsWith("P") && number != null && number in 351..359 ->
+            "Ignition coil ${'A' + (number - 351)} circuit. Confirm coil location from the engine diagram before testing."
+        else -> when (code) {
+            "P0101" -> "Airflow reading outside expected range. Inspect the intake duct and compare measured airflow with engine load."
+            "P0128" -> "Coolant below expected thermostat temperature. Compare cold sensor readings with ambient temperature and review warm-up."
+            "P0171", "P0174" -> "Lean mixture, bank ${if (code == "P0171") 1 else 2}. Compare fuel trims at idle and under load. Check for unmetered air."
+            "P0172", "P0175" -> "Rich mixture, bank ${if (code == "P0172") 1 else 2}. Check fuel trims, fuel pressure data and purge operation."
+            "P0420", "P0430" -> "Low catalyst efficiency, bank ${if (code == "P0420") 1 else 2}. Review misfires, exhaust leaks and oxygen sensor data first."
+            "P0442", "P0455", "P0456" -> "EVAP leak (${when (code) { "P0455" -> "large"; "P0456" -> "very small"; else -> "small" }}). Inspect filler seal, hoses and purge valve."
+            "P0700" -> "Transmission controller requested the warning light. Read the transmission module for the underlying fault."
+            "P0299" -> "Boost below target. Compare requested and actual boost and inspect charge-air hoses."
+            "P0087" -> "Fuel rail pressure below target. Compare commanded and measured pressure and review fuel supply history."
+            "U0100" -> "Lost communication with engine controller. Check battery condition, module power and related network codes."
+            else -> "No offline definition yet. Verify the vehicle, module and manufacturer description."
+        }
+    }
+    Text(code, color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    Text(detail, color = Color.White)
+}
