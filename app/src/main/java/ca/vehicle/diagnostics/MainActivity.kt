@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val Ink = Color(0xFF101820)
@@ -53,6 +54,9 @@ private fun ChuckApp(context: Context) {
     var adapterConnected by remember { mutableStateOf(false) }
     var liveBusy by remember { mutableStateOf(false) }
     var liveRunning by remember { mutableStateOf(false) }
+    var baseline by remember { mutableStateOf<TrimPoint?>(null) }
+    var comparison by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
     var sample by remember { mutableStateOf<ElmLiveDataResult?>(null) }
     var liveUpdated by remember { mutableStateOf("") }
     var liveStatus by remember { mutableStateOf("Live readings have not been requested yet.") }
@@ -164,7 +168,7 @@ private fun ChuckApp(context: Context) {
             rpmValue = "—"
             coolantValue = "—"
             voltsValue = "—"
-            liveUpdated = ""; sample = null
+            liveUpdated = ""; sample = null; baseline = null; comparison = ""
             liveStatus = "Ready for live data."
             complaint = ""
             investigation = ""
@@ -204,6 +208,7 @@ private fun ChuckApp(context: Context) {
             appendLine("VIN: ${vinValue.ifBlank { "unavailable" }} • $vinSource")
             appendLine(java.util.Date().toString())
             appendLine(codeStatus)
+            if (comparison.isNotBlank()) appendLine(comparison)
             storedCodes.forEach { appendLine("$it • ${definition(it)}") }
             if (sharedCause.isNotEmpty()) appendLine(sharedCause)
             if (complaint.isNotBlank()) appendLine("Complaint: $complaint")
@@ -215,6 +220,37 @@ private fun ChuckApp(context: Context) {
                 appendLine(cycle)
             }
         })
+    }
+    val scope = rememberCoroutineScope()
+    fun captureTrim() {
+        if (!idle || testing) return
+        val low = baseline
+        testing = true
+        liveBusy = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { WifiElm327.readLiveData(context, true) }
+                val point = result.trimPoint
+                comparison = when {
+                    point == null -> result.message
+                    low == null && point.rpm !in 500..1050 -> "Outside idle window. No baseline saved."
+                    low == null -> {
+                        baseline = point
+                        "Idle saved at ${point.rpm} rpm • ${point.coolant} °C\n" + point.banks.entries.joinToString("\n") {
+                            "Bank ${it.key} combined: " + "%+.1f%%".format(it.value)
+                        }
+                    }
+                    point.rpm !in 2350..2650 -> "Outside comparison window. Release throttle. No result."
+                    else -> {
+                        baseline = null
+                        trimComparison(low, point)
+                    }
+                }
+            } finally {
+                testing = false
+                liveBusy = false
+            }
+        }
     }
     val vinActions: @Composable () -> Unit = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -259,7 +295,7 @@ private fun ChuckApp(context: Context) {
                         rpmValue = "—"
                         coolantValue = "—"
                         voltsValue = "—"
-                        liveUpdated = ""; sample = null
+                        liveUpdated = ""; sample = null; baseline = null; comparison = ""
                         liveStatus = "Ready for live data."
                         if (vinValue.isNotBlank()) {
                             vinSource = if (VinTools.isValidVin(vinValue)) "SAVED • RECHECK" else "SAVED • UNVERIFIED"
@@ -390,7 +426,21 @@ private fun ChuckApp(context: Context) {
                 MetricCard("SYSTEM VOLTS", voltsValue, Modifier.weight(1f))
             }
                     Text(liveStatus, color = Muted, fontSize = 11.sp)
-                    if (liveUpdated.isNotBlank()) Text("LAST UPDATED • $liveUpdated", color = Accent, fontSize = 10.sp)
+                    if (liveUpdated.isNotBlank()) Text("LIVE SNAPSHOT • $liveUpdated", color = Accent, fontSize = 10.sp)
+                            if (!liveRunning) {
+                                Text("Fuel trim test • gasoline", color = Accent, fontWeight = FontWeight.Bold)
+                                Text("Outdoors, parking brake set, Park or Neutral. Use a helper for the phone. Only where the service procedure permits a no-load test.", fontSize = 13.sp)
+                                Text(if (baseline == null) "Warm engine, steady idle, accessories off."
+                                    else "Compare at steady 2,500 rpm. Release after sampling or within 20 seconds, even if the app is waiting.", fontSize = 14.sp)
+                                if (testing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (comparison.isNotBlank()) Text(comparison, color = Color.White)
+                                Row {
+                                    Button(enabled = idle, onClick = { captureTrim() }) {
+                                        Text(if (baseline == null) "Capture idle" else "Compare at 2,500")
+                                    }
+                                    if (baseline != null) TextButton(enabled = idle, onClick = { baseline = null; comparison = "" }) { Text("Reset") }
+                                }
+                            } else Text("Stop live data to run the fuel trim test.", color = Accent)
                             sample?.let { s ->
                                 s.tips.forEach { Text(it, color = Accent) }
                                 Text("Drive cycle", fontWeight = FontWeight.Bold)
@@ -510,7 +560,7 @@ private fun ChuckApp(context: Context) {
                         TextButton(enabled = idle && adapterConnected && !clearing, onClick = {
                             if (confirmCodes != null && !codeBusy) {
                                 confirmCodes = null
-                                sample = null
+                                sample = null; baseline = null; comparison = ""
                                 liveUpdated = ""
                                 clearing = true
                                 codeBusy = true
@@ -552,7 +602,7 @@ private fun ChuckApp(context: Context) {
                         vinStatus = "Vehicle VIN has not been requested."
                         liveRunning = false
                         liveBusy = false
-                        liveUpdated = ""; sample = null
+                        liveUpdated = ""; sample = null; baseline = null; comparison = ""
                         liveStatus = "Live readings have not been requested yet."
                         rpmValue = "—"
                         coolantValue = "—"
@@ -636,4 +686,27 @@ private fun CodeDetail(code: String) {
     val detail = definition(code)
     Text(code, color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
     Text(detail, color = Color.White)
+}
+
+internal fun trimComparison(low: TrimPoint, high: TrimPoint): String = buildString {
+    appendLine("Release throttle. Combined short + long trim")
+    appendLine("Expected near 0% • ±10% is a screening guide, not a factory limit.")
+    appendLine("${low.rpm} rpm / ${low.coolant} °C → ${high.rpm} rpm / ${high.coolant} °C")
+    for (bank in low.banks.keys + high.banks.keys) {
+        val a = low.banks[bank]
+        val b = high.banks[bank]
+        if (a == null || b == null) {
+            appendLine("Bank $bank • incomplete pair, no comparison.")
+            continue
+        }
+        appendLine("Bank $bank • " + "%+.1f%% → %+.1f%% (%+.1f points)".format(a,b,b-a))
+        appendLine(when {
+            a >= 20 && a-b > 15 && b >= -10 -> "Large idle correction falls with RPM. Check intake and PCV leaks first. Confirm with a leak test before replacing an O₂ sensor."
+            a > 10 && b > 10 -> "Adding fuel at both speeds. Check fuel delivery, air metering and upstream exhaust leaks."
+            a < -10 || b < -10 -> "Removing fuel. Check purge flow, injector leakage and fuel pressure."
+            a > 10 -> "High idle correction. Recheck intake sealing and purge operation."
+            b > 10 -> "Correction rises above idle. Check air metering and fuel delivery."
+            else -> "Both averages within the screening band. Review freeze-frame conditions if the fault returns."
+        })
+    }
 }
