@@ -48,7 +48,7 @@ private fun ChuckApp(context: Context) {
     var offline by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf("Home") }
     var complaint by remember { mutableStateOf("") }
-    var investigation by remember { mutableStateOf("Tell me what the vehicle is doing. We'll work through the evidence before suggesting parts.") }
+    var finding by remember { mutableStateOf("") }
     var adapterStatus by remember { mutableStateOf("NOT CONNECTED") }
     var adapterDetails by remember { mutableStateOf("Join the ELM327 Wi-Fi in Android settings, then tap CONNECT.") }
     var adapterBusy by remember { mutableStateOf(false) }
@@ -172,7 +172,7 @@ private fun ChuckApp(context: Context) {
             liveUpdated = ""; sample = null; baseline = null; comparison = ""
             liveStatus = "Ready for live data."
             complaint = ""
-            investigation = ""
+            finding = ""
         }
         vinValue = value
         vinSource = source
@@ -203,6 +203,7 @@ private fun ChuckApp(context: Context) {
     }
     val reference = "Cold soak • Coolant and intake air should be close to ambient before starting.\nKey on, engine off • MAP should be close to barometric pressure.\nWarm gasoline • Look for changing upstream narrowband O₂ voltage in closed loop. These snapshots are too slow to judge switching speed."
     val cycle = "Drive cycles • Incomplete means the test has not finished. Check again after normal driving and an overnight soak. EVAP may need a particular fuel level and temperature. Exact conditions vary by vehicle. Clearing restarts readiness."
+    val plan = checkPlan(complaint, storedCodes, sample, comparison, finding)
     fun copyReport() {
         copy("CHUCK report", buildString {
             appendLine(vehicle)
@@ -213,6 +214,11 @@ private fun ChuckApp(context: Context) {
             storedCodes.forEach { appendLine("$it • ${definition(it)}") }
             if (sharedCause.isNotEmpty()) appendLine(sharedCause)
             if (complaint.isNotBlank()) appendLine("Complaint: $complaint")
+            if (complaint.isNotBlank() || finding.isNotBlank() || page == "Notes") {
+                appendLine("Offline checks")
+                appendLine(plan.text)
+                if (finding in plan.options) appendLine("Observation: $finding")
+            }
             sample?.let { s ->
                 appendLine("Last sample $liveUpdated • ${s.rpm} rpm • coolant ${s.coolant} • ${s.volts}")
                 s.readings.forEach { (key,value) -> appendLine("$key: $value") }
@@ -293,6 +299,7 @@ private fun ChuckApp(context: Context) {
                     onClick = {
                         page = "Home"
                         adapterBusy = true
+                        finding = ""
                         adapterConnected = false
                         storedCodes = emptyList()
                         codeResultOk = false
@@ -351,6 +358,7 @@ private fun ChuckApp(context: Context) {
                             if (adapterConnected) {
                             codeBusy = true
                             codeResultOk = false
+                            finding = ""
                             storedCodes = emptyList()
                             codeStatus = "STARTING • Connecting to adapter and requesting ECU Mode 03 response…"
                             thread(name = "ChuckReadCodes") {
@@ -414,6 +422,7 @@ private fun ChuckApp(context: Context) {
                             }
                             if (sharedCause.isNotBlank()) Text(sharedCause, color = Accent)
                             storedCodes.forEach { CodeDetail(it) }
+                            if (idle) TextButton(onClick = { page = "Notes" }) { Text("What should I check?") }
                             OutlinedTextField(
                                 value = enteredCode,
                                 onValueChange = { enteredCode = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(5) },
@@ -487,29 +496,27 @@ private fun ChuckApp(context: Context) {
                             }
                         }
                         "Notes" -> {
-            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Text("WHAT'S THE SYMPTOM?", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    OutlinedTextField(
-                        value = complaint, onValueChange = { complaint = it },
-                        modifier = Modifier.fillMaxWidth(), minLines = 3,
-                        placeholder = { Text("Describe what happens, when it happens, and anything you've noticed…") }
-                    )
-                    Button(onClick = {
-                        investigation = if (complaint.isBlank()) "Start with the symptom: what does the vehicle do, and under what conditions?" else
-                            "Complaint recorded: $complaint\n\nNext step: establish when it happens and what changes it. No parts will be recommended until we have a reason."
-                    }, modifier = Modifier.fillMaxWidth()) { Text("START INVESTIGATION") }
-                }
-            }
-            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("CURRENT INVESTIGATION", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    Text(investigation, color = Color.White, fontSize = 14.sp)
-                }
-            }
+                            Text("What happens and when?", color = Accent)
+                            OutlinedTextField(value = complaint, onValueChange = { complaint = it; finding = "" },
+                                modifier = Modifier.fillMaxWidth(), minLines = 2,
+                                placeholder = { Text("Runs rough when cold, or enter P0457 P0456") })
+                            Text(if (storedCodes.isEmpty()) "Offline guide • enter symptoms or codes" else
+                                "Also using stored codes: " + storedCodes.joinToString(), color = Muted)
+                            Text(plan.text, color = Color.White)
+                            if (plan.options.isNotEmpty()) {
+                                Text("What did you find?", color = Accent)
+                                plan.options.forEach { choice ->
+                                    OutlinedButton(onClick = { finding = if (finding == choice) "" else choice },
+                                        modifier = Modifier.fillMaxWidth()) {
+                                        Text(if (finding == choice) "✓ $choice" else choice)
+                                    }
+                                }
+                            }
+                            TextButton(onClick = { copyReport() }) { Text("COPY REPORT + VIN") }
                         }
                         else -> {
                             Text(adapterDetails, color = Color.White)
+                            if (idle) TextButton(onClick = { page = "Notes" }) { Text("Describe a symptom") }
                             if (!adapterConnected && idle) OutlinedButton(onClick = { offline = true },
                                 modifier = Modifier.fillMaxWidth()) { Text("TRY OFFLINE DEMO") }
                         }
@@ -604,7 +611,7 @@ private fun ChuckApp(context: Context) {
                         page = "Home"
                         enteredCode = ""
                         complaint = ""
-                        investigation = ""
+                        finding = ""
                         prefs.edit().remove("vin").apply()
                         vinValue = ""
                         vinSource = ""
@@ -839,4 +846,59 @@ private fun OfflineBench(close: () -> Unit, copyText: (String) -> Unit) {
             }
         }
     }
+}
+
+private data class CheckPlan(val text: String, val options: List<String> = emptyList())
+
+// Screening prompts only. No commands are sent and typed codes never enter the ECU scan.
+private fun checkPlan(note: String, scanned: List<String>, live: ElmLiveDataResult?,
+                      comparison: String, finding: String): CheckPlan {
+    val words = note.lowercase()
+    fun mentions(vararg phrases: String) = phrases.any { it in words }
+    val typed = Regex("\\b[PBCU][0-3][0-9A-F]{3}\\b").findAll(note.uppercase()).map { it.value }.toList()
+    val codes = (typed + scanned).distinct()
+    val prompts = mutableListOf<String>()
+    var choices = emptyList<String>()
+    val cold = mentions("cold", "first start", "overnight", "morning")
+    val misfires = codes.filter { it.matches(Regex("P03(0[0-9]|1[0-2])")) }
+    val lean = codes.any { it == "P0171" || it == "P0174" } || mentions("lean", "vacuum leak")
+    val rough = misfires.isNotEmpty() || mentions("rough", "misfir", "stumble", "shakes", "runs bad")
+    val evap = codes.any { it in listOf("P0442","P0455","P0456","P0457") } ||
+        mentions("gas cap", "fuel cap", "evap", "gascap")
+    if (cold && (rough || mentions("hard start", "slow start", "hard to start"))) {
+        prompts.add("Cold start\nBefore the first start after an overnight soak, compare coolant and intake air with actual outdoor temperature. They should be close unless the engine was heated. A biased temperature reading can change start-up fueling.")
+        if (live?.rpm == "0") {
+            val intake = live.readings["Intake air"] ?: "unavailable"
+            prompts.add("Last stopped-engine sample • coolant ${live.coolant} • intake $intake. Confirm it was cold before comparing.")
+        }
+        choices = listOf("Temperatures agree", "One reading looks wrong")
+        when (finding) {
+            choices[0] -> prompts.add("Next • Record which cylinders misfire on the first start and whether the same fault persists warm. Compare the same conditions after repairs.")
+            choices[1] -> prompts.add("Next • Rule out a block heater or residual heat. Repeat after a full soak. If the mismatch persists, check that sensor’s connector and wiring against service data.")
+        }
+    }
+    if (misfires.isNotEmpty()) {
+        val cylinders = misfires.filterNot { it == "P0300" }.map { it.takeLast(2).toInt() }
+        prompts.add(if (cylinders.isEmpty()) "Multiple misfires • Look for shared air, fuel or ignition problems. Save freeze-frame data before clearing."
+            else "Misfire on cylinder(s) " + cylinders.joinToString() + " • Compare injector operation, compression and spark where applicable with a good cylinder. Confirm cylinder numbering first.")
+    } else if (rough && !cold) prompts.add("Rough running • Read codes before clearing. Record whether the symptom changes with temperature, load or engine speed.")
+    if (lean || (rough && !cold)) {
+        prompts.add("Mixture check • On warm gasoline engines in closed loop, compare combined trims at idle and higher RPM. A leak can have more effect at idle. A misfire can leave oxygen in the exhaust and mimic a lean mixture.")
+        if (comparison.startsWith("Release throttle.")) prompts.add(comparison.substringAfter("Release throttle. "))
+        else prompts.add("Use Live Data → Stop Live → Capture idle for the guided comparison.")
+    }
+    if (evap) {
+        prompts.add("EVAP leak check • Inspect the filler seal and neck for damage or debris. Several leak codes can share one cause.")
+        if (choices.isEmpty()) {
+            choices = listOf("Filler seal looks good", "Loose or damaged cap")
+            when (finding) {
+                choices[0] -> prompts.add("Next • Inspect EVAP lines and connections. If nothing is visible, use the vehicle’s specified leak test and check purge sealing.")
+                choices[1] -> prompts.add("Next • Correct the cap issue. Recheck codes after the EVAP monitor completes. A light going out immediately after clearing does not verify a repair.")
+            }
+        }
+    }
+    for (code in codes) if (code !in misfires && code !in listOf("P0442","P0455","P0456","P0457","P0171","P0174"))
+        prompts.add(code + " • " + definition(code))
+    if (prompts.isEmpty()) prompts.add("No matching guide yet. Try a rough cold start, misfire, lean mixture, gas cap issue or a five-character code.")
+    return CheckPlan(prompts.joinToString("\n\n"), choices)
 }
