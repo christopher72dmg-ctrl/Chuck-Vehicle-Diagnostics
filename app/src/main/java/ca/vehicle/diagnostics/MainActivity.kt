@@ -64,7 +64,7 @@ private fun ChuckApp(context: Context) {
     var vinStatus by remember { mutableStateOf("Vehicle VIN has not been requested.") }
     val prefs = remember { context.getSharedPreferences("chuck_vehicle", Context.MODE_PRIVATE) }
     var vinValue by remember { mutableStateOf(prefs.getString("vin", "") ?: "") }
-    var vinSource by remember { mutableStateOf(if (vinValue.isBlank()) "" else "SAVED • RECHECK WHEN CONNECTED") }
+    var vinSource by remember { mutableStateOf(if (vinValue.isBlank()) "" else if (VinTools.isValidVin(vinValue)) "SAVED • RECHECK" else "SAVED • UNVERIFIED") }
     var vehicleSummary by remember { mutableStateOf(if (vinValue.isBlank()) "" else VinTools.summary(vinValue)) }
     var showInfoDialog by remember { mutableStateOf(false) }
     var showClearInfoConfirm by remember { mutableStateOf(false) }
@@ -129,6 +129,7 @@ private fun ChuckApp(context: Context) {
             while (liveRunning && adapterConnected) {
                 if (!liveBusy) {
                     liveBusy = true
+                    try {
                     val result = withContext(Dispatchers.IO) {
                         try { WifiElm327.readLiveData(context) }
                         catch (e: Exception) { ElmLiveDataResult(false, "LIVE READ FAILED • ${e.message ?: "Communication error"}", "—", "—", "—") }
@@ -137,31 +138,50 @@ private fun ChuckApp(context: Context) {
                     coolantValue = result.coolant
                     voltsValue = result.volts
                     liveStatus = result.message
-                    liveUpdated = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
-                    liveBusy = false
+                    liveUpdated = if (!result.success) "" else java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+                    } finally { liveBusy = false }
                 }
                 delay(2500)
             }
         }
     }
     fun lookupVehicleDetails(vin: String) {
-        vehicleSummary = VinTools.summary(vin)
+        vehicleSummary = prefs.getString("vehicle_$vin", null) ?: VinTools.summary(vin)
         loadOilReference(vin)
         thread(name = "ChuckVinLookup") {
             val decoded = VinTools.decodeOnline(vin)
             if (!decoded.isNullOrBlank()) Handler(Looper.getMainLooper()).post {
-                if (vinValue == vin) vehicleSummary = decoded
+                if (vinValue == vin) {
+                    vehicleSummary = decoded
+                    prefs.edit().putString("vehicle_$vin", decoded).apply()
+                }
             }
         }
+    }
+    fun selectVin(value: String, source: String) {
+        if (value != vinValue) {
+            storedCodes = emptyList()
+            codeResultOk = false
+            codeStatus = "Read codes for this vehicle."
+            rpmValue = "—"
+            coolantValue = "—"
+            voltsValue = "—"
+            liveUpdated = ""
+            liveStatus = "Ready for live data."
+            complaint = ""
+            investigation = ""
+        }
+        vinValue = value
+        vinSource = source
+        prefs.edit().putString("vin", value).apply()
+        lookupVehicleDetails(value)
     }
     val scannerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             val scanned = result.data?.getStringExtra(VinScannerActivity.EXTRA_VIN).orEmpty()
             if (VinTools.isValidVin(scanned)) {
-                vinValue = scanned
-                vinSource = "SCANNED • VERIFIED"
-                prefs.edit().putString("vin", scanned).apply()
-                lookupVehicleDetails(scanned)
+                selectVin(scanned, "SCANNED • CHECK DIGIT OK")
+                vinStatus = "VIN scanned."
             }
         }
     }
@@ -188,10 +208,22 @@ private fun ChuckApp(context: Context) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
-                    enabled = !adapterBusy,
+                    enabled = !adapterBusy && !liveRunning && !liveBusy && !codeBusy && !vinBusy,
                     onClick = {
                         adapterBusy = true
                         adapterConnected = false
+                        storedCodes = emptyList()
+                        codeResultOk = false
+                        codeStatus = "Read codes for this connection."
+                        rpmValue = "—"
+                        coolantValue = "—"
+                        voltsValue = "—"
+                        liveUpdated = ""
+                        liveStatus = "Ready for live data."
+                        if (vinValue.isNotBlank()) {
+                            vinSource = if (VinTools.isValidVin(vinValue)) "SAVED • RECHECK" else "SAVED • UNVERIFIED"
+                            vinStatus = "Confirm the saved VIN for this vehicle."
+                        }
                         adapterStatus = "CONNECTING"
                         adapterDetails = "Checking adapter connection…"
                         thread(name = "ChuckElmConnect") {
@@ -208,7 +240,7 @@ private fun ChuckApp(context: Context) {
                 ) { Text(if (adapterBusy) "CONNECTING…" else "CONNECT") }
 
                 OutlinedButton(
-                    enabled = adapterConnected && !vinBusy,
+                    enabled = adapterConnected && !vinBusy && !codeBusy && !liveRunning && !liveBusy,
                     onClick = {
                         vinBusy = true
                         vinStatus = "Requesting VIN from the vehicle ECU…"
@@ -217,17 +249,134 @@ private fun ChuckApp(context: Context) {
                             Handler(Looper.getMainLooper()).post {
                                 vinBusy = false
                                 if (VinTools.isValidVin(result.vin)) {
-                                    vinValue = result.vin
-                                    vinSource = "ECU • VERIFIED THIS SESSION"
-                                    prefs.edit().putString("vin", result.vin).apply()
-                                    lookupVehicleDetails(result.vin)
+                                    selectVin(result.vin, "ECU • VERIFIED THIS SESSION")
                                 }
-                                vinStatus = result.message
+                                vinStatus = if (result.success && !VinTools.isValidVin(result.vin)) "Check VIN manually • ${result.vin}" else result.message
                             }
                         }
                     },
                     modifier = Modifier.weight(1f)
                 ) { Text(if (vinBusy) "READING…" else "READ VIN") }
+            }
+            Text(vinStatus, color = Muted, fontSize = 11.sp)
+            var manual by remember { mutableStateOf(false) }
+            var entry by remember { mutableStateOf("") }
+            val idle = !adapterBusy && !vinBusy && !codeBusy && !liveRunning && !liveBusy
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(enabled = idle, onClick = { entry = ""; manual = true }, modifier = Modifier.weight(1f)) { Text("ENTER VIN") }
+                OutlinedButton(enabled = idle, onClick = { scannerLauncher.launch(Intent(context, VinScannerActivity::class.java)) }, modifier = Modifier.weight(1f)) { Text("SCAN VIN") }
+            }
+            if (manual) {
+                val valid = VinTools.isValidVin(entry)
+                val formatted = entry.matches(Regex("[A-HJ-NPR-Z0-9]{17}")) && entry.toSet().size > 1
+                AlertDialog(onDismissRequest = { manual = false }, title = { Text("Enter VIN") },
+                    text = { Column {
+                        OutlinedTextField(value = entry, onValueChange = { entry = it.uppercase().filterNot { c -> c.isWhitespace() || c == '-' } }, singleLine = true, label = { Text("VIN • ${entry.length}/17") })
+                        Text(when {
+                            !formatted -> "Enter 17 letters or digits excluding I, O and Q. You can read codes without a VIN."
+                            !valid -> "Check digit does not match. Verify every character. Some markets use a different VIN format. This VIN will be marked unverified."
+                            else -> "Check digit matches."
+                        })
+                        Text("Saving requests vehicle details from NHTSA when online.", fontSize = 12.sp)
+                    } },
+                    confirmButton = { TextButton(enabled = formatted, onClick = {
+                        selectVin(entry, if (valid) "MANUAL • CHECK DIGIT OK" else "MANUAL • UNVERIFIED")
+                        vinStatus = "VIN entered manually."
+                        manual = false
+                    }) { Text(if (valid) "SAVE" else "SAVE UNVERIFIED") } },
+                    dismissButton = { TextButton(onClick = { manual = false }) { Text("CANCEL") } })
+            }
+            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("DIAGNOSTICS", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("VIN optional • Read-only engine diagnostics", color = Muted, fontSize = 12.sp)
+                    OutlinedButton(
+                        enabled = adapterConnected && idle,
+                        onClick = {
+                            codeBusy = true
+                            codeResultOk = false
+                            storedCodes = emptyList()
+                            codeStatus = "STARTING • Connecting to adapter and requesting ECU Mode 03 response…"
+                            thread(name = "ChuckReadCodes") {
+                                val result = try {
+                                    WifiElm327.readStoredCodes(context)
+                                } catch (e: Exception) {
+                                    ElmTroubleCodeResult(false, "SCAN ERROR • ${e.message ?: "Unexpected communication error"}")
+                                }
+                                Handler(Looper.getMainLooper()).post {
+                                    codeBusy = false
+                                    codeResultOk = result.success
+                                    storedCodes = result.codes
+                                    codeStatus = (if (result.success) "COMPLETE • " else "FAILED • ") + result.message
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (codeBusy) "SCANNING ECU…" else "READ STORED TROUBLE CODES") }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            color = when {
+                                codeBusy -> Color(0xFF493A22)
+                                codeResultOk -> Color(0xFF173D35)
+                                codeStatus.startsWith("FAILED") -> Color(0xFF512B2B)
+                                else -> Color(0xFF293640)
+                            },
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Text(
+                                when {
+                                    codeBusy -> "●  SCAN IN PROGRESS"
+                                    codeResultOk -> "●  ECU RESPONDED"
+                                    codeStatus.startsWith("FAILED") -> "●  SCAN FAILED"
+                                    else -> "●  WAITING"
+                                },
+                                color = when {
+                                    codeBusy -> Color(0xFFFFD18A)
+                                    codeResultOk -> Accent
+                                    codeStatus.startsWith("FAILED") -> Color(0xFFFF9999)
+                                    else -> Muted
+                                },
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                        if (codeBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = Accent,
+                                strokeWidth = 2.dp
+                            )
+                        }
+                    }
+                    if (codeBusy) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Accent,
+                            trackColor = Color(0xFF34434D)
+                        )
+                    }
+                    Text(codeStatus, color = if (codeResultOk) Accent else Muted, fontSize = 11.sp)
+                    if (storedCodes.isNotEmpty()) {
+                        storedCodes.forEach { code ->
+                            Text(code, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Button(
+                        enabled = adapterConnected && (liveRunning || idle),
+                        onClick = {
+                            liveRunning = !liveRunning
+                            liveStatus = if (!liveRunning) "Live data stopped." else "Starting repeated ECU readings…"
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (liveRunning) "STOP LIVE DATA" else "START LIVE DATA") }
+                    Text(liveStatus, color = Muted, fontSize = 11.sp)
+                    if (liveUpdated.isNotBlank()) Text("LAST UPDATED • $liveUpdated", color = Accent, fontSize = 10.sp)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricCard("ENGINE RPM", rpmValue, Modifier.weight(1f))
+                MetricCard("COOLANT", coolantValue, Modifier.weight(1f))
+                MetricCard("SYSTEM VOLTS", voltsValue, Modifier.weight(1f))
             }
             Text(adapterDetails, color = if (adapterConnected) Accent else Muted, fontSize = 11.sp)
             if (showOilEditor) {
@@ -306,7 +455,7 @@ private fun ChuckApp(context: Context) {
                                     .setPrimaryClip(ClipData.newPlainText("Vehicle details", all))
                             }, modifier = Modifier.weight(1f)) { Text("COPY ALL") }
                         }
-                        OutlinedButton(onClick = { showClearInfoConfirm = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A80))) {
+                        OutlinedButton(enabled = idle, onClick = { showClearInfoConfirm = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A80))) {
                             Text("CLEAR INFO")
                         }
                         Divider(color = Color(0xFF34434D))
@@ -344,100 +493,7 @@ private fun ChuckApp(context: Context) {
                     }
                 }
             }
-            OutlinedButton(
-                onClick = { scannerLauncher.launch(Intent(context, VinScannerActivity::class.java)) },
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("SCAN VIN / BARCODE / QR") }
-            Button(onClick = { context.startActivity(Intent(context, DeviceBenchActivity::class.java)) }, modifier = Modifier.fillMaxWidth()) { Text("RUN DEVICE BENCH TEST") }
-            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("DIAGNOSTICS", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    Text("Read-only vehicle data. No codes are erased and no vehicle settings are changed.", color = Muted, fontSize = 11.sp)
-                    Button(
-                        enabled = adapterConnected,
-                        onClick = {
-                            liveRunning = !liveRunning
-                            liveStatus = if (!liveRunning) "Live data stopped." else "Starting repeated ECU readings…"
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (liveRunning) "STOP LIVE DATA" else "START LIVE DATA") }
-                    Text(liveStatus, color = Muted, fontSize = 11.sp)
-                    if (liveUpdated.isNotBlank()) Text("LAST UPDATED • $liveUpdated", color = Accent, fontSize = 10.sp)
-                    OutlinedButton(
-                        enabled = adapterConnected && !codeBusy,
-                        onClick = {
-                            codeBusy = true
-                            codeResultOk = false
-                            storedCodes = emptyList()
-                            codeStatus = "STARTING • Connecting to adapter and requesting ECU Mode 03 response…"
-                            thread(name = "ChuckReadCodes") {
-                                val result = try {
-                                    WifiElm327.readStoredCodes(context)
-                                } catch (e: Exception) {
-                                    ElmTroubleCodeResult(false, "SCAN ERROR • ${e.message ?: "Unexpected communication error"}")
-                                }
-                                Handler(Looper.getMainLooper()).post {
-                                    codeBusy = false
-                                    codeResultOk = result.success
-                                    storedCodes = result.codes
-                                    codeStatus = (if (result.success) "COMPLETE • " else "FAILED • ") + result.message
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (codeBusy) "SCANNING ECU…" else "READ STORED TROUBLE CODES") }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(
-                            color = when {
-                                codeBusy -> Color(0xFF493A22)
-                                codeResultOk -> Color(0xFF173D35)
-                                codeStatus.startsWith("FAILED") -> Color(0xFF512B2B)
-                                else -> Color(0xFF293640)
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        ) {
-                            Text(
-                                when {
-                                    codeBusy -> "●  SCAN IN PROGRESS"
-                                    codeResultOk -> "●  ECU RESPONDED"
-                                    codeStatus.startsWith("FAILED") -> "●  SCAN FAILED"
-                                    else -> "●  WAITING"
-                                },
-                                color = when {
-                                    codeBusy -> Color(0xFFFFD18A)
-                                    codeResultOk -> Accent
-                                    codeStatus.startsWith("FAILED") -> Color(0xFFFF9999)
-                                    else -> Muted
-                                },
-                                fontSize = 10.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                        if (codeBusy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = Accent,
-                                strokeWidth = 2.dp
-                            )
-                        }
-                    }
-                    if (codeBusy) {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = Accent,
-                            trackColor = Color(0xFF34434D)
-                        )
-                    }
-                    Text(codeStatus, color = if (codeResultOk) Accent else Muted, fontSize = 11.sp)
-                    Text("Read-only: this reads Mode 03 codes. It cannot erase codes.", color = Muted, fontSize = 11.sp)
-                    Text(vinStatus, color = Muted, fontSize = 11.sp)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricCard("ENGINE RPM", rpmValue, Modifier.weight(1f))
-                MetricCard("COOLANT", coolantValue, Modifier.weight(1f))
-                MetricCard("SYSTEM VOLTS", voltsValue, Modifier.weight(1f))
-            }
+            Button(enabled = idle, onClick = { context.startActivity(Intent(context, DeviceBenchActivity::class.java)) }, modifier = Modifier.fillMaxWidth()) { Text("RUN DEVICE BENCH TEST") }
             Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     Text("WHAT'S THE SYMPTOM?", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -456,17 +512,6 @@ private fun ChuckApp(context: Context) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("CURRENT INVESTIGATION", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Text(investigation, color = Color.White, fontSize = 14.sp)
-                }
-            }
-            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("STORED FAULT CODES", color = Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    Text(codeStatus, color = Muted, fontSize = 12.sp)
-                    if (storedCodes.isNotEmpty()) {
-                        storedCodes.forEach { code ->
-                            Text(code, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -497,3 +542,4 @@ private fun SmallPanel(title: String, detail: String, modifier: Modifier = Modif
         }
     }
 }
+
