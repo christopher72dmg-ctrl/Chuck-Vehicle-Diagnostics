@@ -37,6 +37,7 @@ data class ElmVinResult(
 )
 
 object WifiElm327 {
+    private var activePort = 35000
     private fun wifiNetwork(context: Context) =
         (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
             .allNetworks.firstOrNull { candidate ->
@@ -46,13 +47,14 @@ object WifiElm327 {
                     ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
             }
 
+    @Synchronized
     fun connectAndIdentify(context: Context): ElmConnectionResult {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = cm.allNetworks.firstOrNull {
             cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         } ?: return ElmConnectionResult(false, "No Wi-Fi network found. Connect to the OBD adapter Wi-Fi first.")
         var lastError = "No supported TCP port responded."
-        for (port in listOf(35000, 23)) {
+        for (port in listOf(activePort, 35000, 23).distinct()) {
             try {
                 network.socketFactory.createSocket().use { socket ->
                     socket.connect(InetSocketAddress("192.168.0.10", port), 2500)
@@ -66,12 +68,14 @@ object WifiElm327 {
                     exchange(reader, output, "ATH0")
                     exchange(reader, output, "ATSP0")
                     val identity = exchange(reader, output, "ATI")
-                    val pids = exchange(reader, output, "0100")
+                    val pids = exchange(reader, output, "0100", 15000)
                     val identityText = identity.ifBlank { reset }.take(240)
                     val ok = identityText.isNotBlank() || pids.contains("4100", true)
+                    if (!ok) return@use
+                    activePort = port
                     return ElmConnectionResult(
                         ok,
-                        if (ok) "ELM-style adapter responded on TCP port $port." else "TCP connected, but no ELM response was recognized.",
+                        if (pids.contains("4100", true)) "Vehicle ECU responded • TCP $port" else "Adapter only • TCP $port. ECU unconfirmed. Check ignition and try Read Codes.",
                         identityText,
                         pids.take(240)
                     )
@@ -83,6 +87,7 @@ object WifiElm327 {
         return ElmConnectionResult(false, "Could not reach 192.168.0.10 on ports 35000 or 23. $lastError")
     }
 
+    @Synchronized
     fun readLiveData(context: Context): ElmLiveDataResult {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = cm.allNetworks.firstOrNull {
@@ -90,7 +95,7 @@ object WifiElm327 {
         } ?: return ElmLiveDataResult(false, "Connect to the adapter's Wi-Fi first.")
         return try {
             network.socketFactory.createSocket().use { socket ->
-                socket.connect(InetSocketAddress("192.168.0.10", 35000), 3500)
+                socket.connect(InetSocketAddress("192.168.0.10", activePort), 3500)
                 socket.soTimeout = 7000
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
                 val output = socket.getOutputStream()
@@ -104,7 +109,7 @@ object WifiElm327 {
                 exchange(reader, output, "ATCAF1")
 
                 // Give the ECU time to wake and answer each live PID.
-                val rpmResponse = exchange(reader, output, "010C", 5000)
+                val rpmResponse = exchange(reader, output, "010C", 15000)
                 val coolantResponse = exchange(reader, output, "0105", 5000)
                 val voltageResponse = exchange(reader, output, "0142", 5000)
 
@@ -135,6 +140,7 @@ object WifiElm327 {
 
 
     // Mode 09 PID 02 requests the vehicle identification number. Read-only.
+    @Synchronized
     fun readVin(context: Context): ElmVinResult {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = cm.allNetworks.firstOrNull {
@@ -142,7 +148,7 @@ object WifiElm327 {
         } ?: return ElmVinResult(false, "Connect to the adapter's Wi-Fi first.")
         return try {
             network.socketFactory.createSocket().use { socket ->
-                socket.connect(InetSocketAddress("192.168.0.10", 35000), 2500)
+                socket.connect(InetSocketAddress("192.168.0.10", activePort), 2500)
                 socket.soTimeout = 3500
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
                 val output = socket.getOutputStream()
@@ -194,6 +200,7 @@ object WifiElm327 {
     }
 
     // Mode 03 only reads stored emissions-related trouble codes. No clear/reset command is sent.
+    @Synchronized
     fun readStoredCodes(context: Context): ElmTroubleCodeResult {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = cm.allNetworks.firstOrNull {
@@ -201,7 +208,7 @@ object WifiElm327 {
         } ?: return ElmTroubleCodeResult(false, "Connect to the adapter's Wi-Fi first.")
 
         var lastError = "No response from the adapter."
-        for (port in listOf(35000, 23)) {
+        for (port in listOf(activePort, 35000, 23).distinct()) {
             try {
                 network.socketFactory.createSocket().use { socket ->
                     socket.connect(InetSocketAddress("192.168.0.10", port), 3500)
@@ -220,62 +227,67 @@ object WifiElm327 {
                     exchange(reader, output, "ATSP0", 1800)
                     exchange(reader, output, "ATCAF1", 1800)
 
-                    val response = exchange(reader, output, "03", timeoutMs = 8500)
-                    val upper = response.uppercase()
-                    if (upper.contains("UNABLE TO CONNECT") ||
-                        upper.contains("CAN ERROR") ||
-                        upper.contains("BUS INIT: ERROR") ||
-                        upper.contains("STOPPED")) {
-                        lastError = "The adapter could not establish communication with the ECU. Raw response: ${response.ifBlank { "(empty)" }}"
-                        return@use
-                    }
-
-                    // Strip adapter status words before interpreting hexadecimal response bytes.
-                    val payloadText = upper
-                        .replace(Regex("SEARCHING\\.{0,3}|NO DATA|STOPPED|UNABLE TO CONNECT|CAN ERROR|BUS INIT: ERROR"), " ")
-                    val compact = payloadText.filter { it in "0123456789ABCDEF" }
-                    val positive = compact.indexOf("43")
-
-                    if (positive < 0) {
-                        if (upper.contains("NO DATA")) {
-                            return ElmTroubleCodeResult(true, "ECU replied NO DATA. No stored Mode 03 codes were reported.")
-                        }
-                        lastError = if (response.isBlank()) {
-                            "No ECU reply before timeout. Check ignition position, adapter connection and vehicle protocol."
-                        } else {
-                            "No valid Mode 03 response was recognized. Raw ECU reply: $response"
-                        }
-                        return@use
-                    }
-
-                    val data = compact.substring(positive + 2)
-                    if (data.length < 4) {
-                        lastError = "ECU began a Mode 03 reply, but the response was incomplete: $response"
-                        return@use
-                    }
-
-                    val found = mutableListOf<String>()
-                    var i = 0
-                    while (i + 4 <= data.length) {
-                        val a = data.substring(i, i + 2).toIntOrNull(16) ?: break
-                        val b = data.substring(i + 2, i + 4).toIntOrNull(16) ?: break
-                        i += 4
-                        if (a == 0 && b == 0) continue
-                        found += decodeDtc(a, b)
-                    }
-
-                    return ElmTroubleCodeResult(
-                        true,
-                        if (found.isEmpty()) "ECU responded to Mode 03. No stored codes were reported."
-                        else "${found.size} stored code(s) received from the ECU. Nothing was cleared.",
-                        found
-                    )
+                    val response = exchange(reader, output, "03", timeoutMs = 15000)
+                    val protocol = if ("43" in response) exchange(reader, output, "ATDPN").trim().uppercase().removePrefix("A") else ""
+                    return parseStoredCodes(response, protocol)
                 }
             } catch (e: Exception) {
                 lastError = "Port $port code-read error: ${e.message ?: "connection error"}"
             }
         }
         return ElmTroubleCodeResult(false, lastError)
+    }
+
+    internal fun parseStoredCodes(response: String, protocol: String = ""): ElmTroubleCodeResult {
+        fun failed(reason: String) = ElmTroubleCodeResult(false, "$reason • Stored codes unknown. Reply: ${response.take(180)}")
+        val replies = mutableListOf<String>()
+        var expected = 0
+        var nextFrame = 0
+        for (raw in response.uppercase().lines()) {
+            val line = raw.replace(" ", "").removePrefix("SEARCHING...")
+            if (line.isEmpty() || line == "03") continue
+            if (line == "NODATA") return failed("No ECU data. Check ignition and retry")
+            if (line.matches(Regex("[0-9A-F]{3}"))) {
+                if (expected != 0) return failed("Incomplete response")
+                expected = line.toInt(16) * 2
+                nextFrame = 0
+                continue
+            }
+            val bytes = line.substringAfter(':')
+            if (!bytes.matches(Regex("([0-9A-F]{2})+"))) return failed("Unexpected adapter reply")
+            if (expected > 0) {
+                if (!line.startsWith("${nextFrame.toString(16).uppercase()}:")) return failed("Missing frame")
+                if (nextFrame == 0) replies.add(bytes) else replies[replies.lastIndex] += bytes
+                nextFrame = (nextFrame + 1) % 16
+                expected -= bytes.length
+                if (expected < 0) return failed("Invalid length")
+            } else if (line == bytes) replies.add(bytes)
+            else return failed("Missing length")
+        }
+        if (expected != 0 || replies.isEmpty()) return failed("Incomplete response")
+        val codes = linkedSetOf<String>()
+        for (reply in replies) {
+            if (!reply.startsWith("43") || reply.length < 4) return failed("Invalid Mode 03 response")
+            var data = reply.drop(2)
+            // CAN includes a count byte. Older protocols return only two-byte pairs.
+            val counted = data.length % 4 == 2
+            if (protocol in listOf("6", "7", "8", "9") && !counted) return failed("Incomplete CAN reply")
+            if (protocol in listOf("1", "2", "3", "4", "5") && counted) return failed("Incomplete code pair")
+            if (counted) {
+                val count = data.take(2).toInt(16)
+                data = data.drop(2)
+                if (data.length != count * 4) return failed("Code count mismatch")
+            }
+            for (pair in data.chunked(4)) {
+                if (pair == "0000") {
+                    if (counted) return failed("Empty code")
+                    continue
+                }
+                codes.add(decodeDtc(pair.take(2).toInt(16), pair.takeLast(2).toInt(16)))
+            }
+        }
+        return ElmTroubleCodeResult(true, if (codes.isEmpty()) "No stored Mode 03 codes reported."
+            else "${codes.size} stored code(s) reported.", codes.toList())
     }
 
     private fun decodeDtc(a: Int, b: Int): String {
@@ -338,12 +350,14 @@ object WifiElm327 {
                 }
                 val ch = reader.read()
                 if (ch < 0) break
-                if (ch == '>'.code) break
+                if (ch == '>'.code) return result.toString().trim()
+                if (command == "03" && ch.toChar() == '\r') result.append('\n')
                 if (ch.toChar() != '\r' && ch.toChar() != '\n') result.append(ch.toChar())
             } catch (_: Exception) {
                 break
             }
         }
+        if (command == "03") return "Incomplete reply (timeout)"
         return result.toString().trim()
     }
 }
