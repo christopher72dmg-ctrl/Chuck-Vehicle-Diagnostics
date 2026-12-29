@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ChuckApp(context: Context) {
     var enteredCode by remember { mutableStateOf("") }
+    var offline by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf("Home") }
     var complaint by remember { mutableStateOf("") }
     var investigation by remember { mutableStateOf("Tell me what the vehicle is doing. We'll work through the evidence before suggesting parts.") }
@@ -262,6 +263,10 @@ private fun ChuckApp(context: Context) {
         background = Ink, surface = Panel, primary = Accent,
         onBackground = Color.White, onSurface = Color.White
     )) {
+        if (offline) {
+            OfflineBench({ offline = false }) { copy("CHUCK offline", it) }
+            return@MaterialTheme
+        }
         Column(
             Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -418,6 +423,7 @@ private fun ChuckApp(context: Context) {
                                 modifier = Modifier.fillMaxWidth()
                             )
                             if (enteredCode.length == 5) CodeDetail(enteredCode)
+                            if (idle) TextButton(onClick = { offline = true }) { Text("Compare module codes offline") }
                         }
                         "Live" -> {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -502,7 +508,11 @@ private fun ChuckApp(context: Context) {
                 }
             }
                         }
-                        else -> Text(adapterDetails, color = Color.White)
+                        else -> {
+                            Text(adapterDetails, color = Color.White)
+                            if (!adapterConnected && idle) OutlinedButton(onClick = { offline = true },
+                                modifier = Modifier.fillMaxWidth()) { Text("TRY OFFLINE DEMO") }
+                        }
                     }
                 }
             }
@@ -656,6 +666,7 @@ private fun definition(code: String): String {
     val number = code.drop(1).toIntOrNull()
     val detail = when {
         !code.matches(Regex("[PBCU][0-3][0-9A-F]{3}")) -> "Check the format, e.g. P0302."
+        code in networkTargets -> "Lost communication with ${networkTargets[code]}. Verify whether the fault is current and whether the module responds now."
         code == "P0300" -> "Random or multiple misfires. Compare cylinder counts, fuel trims and freeze-frame load."
         code.startsWith("P") && number != null && number in 301..312 ->
             "Cylinder ${number - 300} misfire. Compare ignition (gasoline), injector operation and compression with other cylinders."
@@ -674,7 +685,6 @@ private fun definition(code: String): String {
             "P0700" -> "Transmission controller requested the warning light. Read the transmission module for the underlying fault."
             "P0299" -> "Boost below target. Compare requested and actual boost and inspect charge-air hoses."
             "P0087" -> "Fuel rail pressure below target. Compare commanded and measured pressure and review fuel supply history."
-            "U0100" -> "Lost communication with engine controller. Check battery condition, module power and related network codes."
             else -> "No offline definition yet. Verify the vehicle, module and manufacturer description."
         }
     }
@@ -708,5 +718,125 @@ internal fun trimComparison(low: TrimPoint, high: TrimPoint): String = buildStri
             b > 10 -> "Correction rises above idle. Check air metering and fuel delivery."
             else -> "Both averages within the screening band. Review freeze-frame conditions if the fault returns."
         })
+    }
+}
+
+
+private val networkTargets = mapOf(
+    "U0100" to "engine controller (PCM/ECM)",
+    "U0101" to "transmission controller (TCM)",
+    "U0121" to "anti-lock brakes (ABS)",
+    "U0140" to "body controller (BCM)",
+    "U0151" to "restraints controller (SRS)"
+)
+
+private const val exampleNetwork = "PCM U0121\nTCM U0121\nBCM U0121\nABS NO REPLY\nSRS OK"
+
+@Composable
+private fun OfflineBench(close: () -> Unit, copyText: (String) -> Unit) {
+    androidx.activity.compose.BackHandler { close() }
+    var manual by remember { mutableStateOf(false) }
+    var notes by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var recovered by remember { mutableStateOf(false) }
+    var trim by remember { mutableStateOf(false) }
+    var improved by remember { mutableStateOf(true) }
+    val title = when {
+        manual -> "MANUAL NOTES • NO SCAN"
+        trim -> "DEMO • FUEL TRIM"
+        else -> "DEMO • MODULES"
+    }
+    Column(Modifier.fillMaxSize().background(Ink).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = Color(0xFFFFD18A), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(onClick = close) { Text("BACK") }
+        }
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(modifier = Modifier.weight(1f), onClick = { manual = false; trim = false }) { Text("Modules") }
+                OutlinedButton(modifier = Modifier.weight(1f), onClick = { manual = false; trim = true }) { Text("Trims") }
+                OutlinedButton(modifier = Modifier.weight(1f), onClick = { manual = true; trim = false }) { Text("My data") }
+            }
+            if (trim) {
+                Text("P0171 • Lean bank 1", fontSize = 20.sp, color = Accent)
+                Text("Simulated averages from a warm engine in closed loop.")
+                val result = trimComparison(TrimPoint(725,90,mapOf(1 to 24.0)),
+                    TrimPoint(2500,91,mapOf(1 to if (improved) 4.0 else 23.0)))
+                Text(result)
+                Button(onClick = { improved = !improved }) {
+                    Text(if (improved) "What if it stays high?" else "Show correction dropping")
+                }
+            } else {
+                if (manual) {
+                    Text("Enter one reporting module per line, then a code or status. Use the same name each time. This stays separate from vehicle scans.", color = Muted)
+                    OutlinedTextField(value = notes, onValueChange = { notes = it.take(3000) },
+                        label = { Text("Module reports") }, minLines = 3, maxLines = 7,
+                        placeholder = { Text("PCM U0121\nBCM U0121\nABS NO REPLY") },
+                        modifier = Modifier.fillMaxWidth())
+                    Text("Status options: OK, NO REPLY, UNKNOWN. Code example: PCM U0121 STORED.", color = Muted, fontSize = 12.sp)
+                } else {
+                    Text("Simulated scan • tap the button to change the ABS response.")
+                    Button(onClick = { recovered = !recovered }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (recovered) "Simulate lost ABS reply" else "Simulate ABS responding again")
+                    }
+                }
+                val input = if (manual) notes else if (recovered)
+                    exampleNetwork.replace("NO REPLY","OK").replace("U0121","U0121 STORED") else exampleNetwork
+                val lines = input.uppercase().lines().filter { it.isNotBlank() }.map { it.trim().replace(Regex("\\s+")," ") }
+                val grouped = linkedMapOf<String,MutableSet<String>>()
+                val statuses = mutableMapOf<String,String>()
+                val report = mutableListOf<String>()
+                for (line in lines) {
+                    val from = line.substringBefore(' ')
+                    val data = line.substringAfter(' ', "")
+                    val code = data.substringBefore(' ')
+                    val color = when {
+                        data in listOf("OK","NO REPLY","UNKNOWN") -> {
+                            statuses[from] = if (statuses[from] == null || statuses[from] == data) data else "CONFLICT"
+                            when(data) {
+                                "OK" -> Accent
+                                "NO REPLY" -> Color(0xFFFFA798)
+                                else -> Muted
+                            }
+                        }
+                        data.matches(Regex("[PBCU][0-3][0-9A-F]{3}( STORED| ACTIVE)?")) -> {
+                            if (code in networkTargets) grouped.getOrPut(code) { linkedSetOf() }.add(from)
+                            Color(0xFFFFD18A)
+                        }
+                        else -> Muted
+                    }
+                    val label = when {
+                        data in listOf("OK","NO REPLY","UNKNOWN") -> "$from • $data"
+                        data.matches(Regex("[PBCU][0-3][0-9A-F]{3}( STORED| ACTIVE)?")) ->
+                            "$from → $data\n" + (networkTargets[code] ?: definition(code))
+                        else -> "Check format • $line"
+                    }
+                    report.add(label)
+                    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel)) {
+                        Text(label, Modifier.padding(12.dp), color = color, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                for ((code, sources) in grouped) {
+                    val target = networkTargets.getValue(code)
+                    val aliases = target.substringAfter('(').substringBefore(')').split('/')
+                    val status = aliases.mapNotNull { statuses[it] }.distinct()
+                    val next = when {
+                        status.size > 1 || "CONFLICT" in status -> "Conflicting responses. Separate the scans by time."
+                        "OK" in status -> "Responding now. Check whether complaints are stored or active. Review voltage history and intermittent connections."
+                        "NO REPLY" in status -> "No reply reported. Verify tool coverage and access, then check the wiring diagram for shared power, grounds and network connections."
+                        else -> "Current response unknown. Confirm module fitment, tool coverage and communication first."
+                    }
+                    val finding = "${sources.size} reporting • ${sources.joinToString()}\n$target\n$next"
+                    report.add(finding)
+                    Text(finding, color = Accent)
+                }
+                if (lines.isNotEmpty()) {
+                    Text("Arrows show reported faults, not physical wiring. A communication code alone does not prove a failed module.", fontSize = 13.sp, color = Muted)
+                    Row {
+                        TextButton(onClick = { copyText(title + "\n" + report.joinToString("\n")) }) { Text("Copy summary") }
+                        if (manual) TextButton(onClick = { notes = "" }) { Text("Clear notes") }
+                    }
+                }
+            }
+        }
     }
 }
