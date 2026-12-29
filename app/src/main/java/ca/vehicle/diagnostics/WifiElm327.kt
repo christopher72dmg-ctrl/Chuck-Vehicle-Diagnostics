@@ -23,7 +23,8 @@ data class ElmLiveDataResult(
     val coolant: String = "—",
     val volts: String = "—",
     val readings: Map<String,String> = emptyMap(),
-    val tips: List<String> = emptyList()
+    val tips: List<String> = emptyList(),
+    val trimPoint: TrimPoint? = null
 )
 
 data class ElmTroubleCodeResult(
@@ -90,7 +91,7 @@ object WifiElm327 {
     }
 
     @Synchronized
-    fun readLiveData(context: Context): ElmLiveDataResult {
+    fun readLiveData(context: Context, trimTest: Boolean = false): ElmLiveDataResult {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = cm.allNetworks.firstOrNull {
             cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
@@ -118,6 +119,43 @@ object WifiElm327 {
                         if (!hex.startsWith("41$id") || hex.length != 4 + count*2) null
                         else hex.drop(4).chunked(2).map { it.toInt(16) }.toIntArray()
                     }
+                }
+                if (trimTest) {
+                    fun one(pid: Int, count: Int) = query(pid, count).distinctBy { it.toList() }.singleOrNull()
+                    fun rpmNow() = one(12,2)?.let { (it[0]*256+it[1])/4 }
+                    fun fail(reason: String) = ElmLiveDataResult(false, reason)
+                    if (query(0,4).isEmpty()) return fail("No ECU response.")
+                    val status = one(1,4) ?: return fail("Cannot confirm ignition type.")
+                    if ((status[1] and 8) != 0) return fail("This test is for gasoline engines.")
+                    val temp = one(5,1)?.get(0)?.minus(40) ?: return fail("Coolant temperature unavailable.")
+                    if (temp !in 75..105) return fail("Coolant $temp °C outside test window (75–105 °C).")
+                    fun stationary() = one(13,1)?.get(0) == 0
+                    if (!stationary()) return fail("Stationary vehicle required. Check speed data.")
+                    val points = mutableListOf<Pair<Int,Map<Int,Double>>>()
+                    repeat(3) {
+                        val speed = rpmNow() ?: return fail("RPM unavailable.")
+                        val loops = one(3,2) ?: return fail("Fuel feedback status unavailable.")
+                        if (loops[0] != 2 || loops[1] !in listOf(0,2)) return fail("Closed-loop operation required.")
+                        val banks = mutableMapOf<Int,Double>()
+                        for (bank in 1..2) {
+                            val short = one(4+bank*2,1)?.get(0) ?: continue
+                            val long = one(5+bank*2,1)?.get(0) ?: continue
+                            banks[bank] = (short+long-256)/1.28
+                        }
+                        if (banks.isEmpty()) return fail("No paired short and long trims.")
+                        points.add(speed to banks)
+                    }
+                    val end = rpmNow() ?: return fail("Final RPM unavailable.")
+                    val speeds = points.map { it.first } + end
+                    if (!stationary() || speeds.maxOrNull()!! - speeds.minOrNull()!! > 150)
+                        return fail("Speed changed during sampling. Discarded.")
+                    val means = mutableMapOf<Int,Double>()
+                    for (bank in 1..2) {
+                        val values = points.mapNotNull { it.second[bank] }
+                        if (values.size == 3) means[bank] = values.average()
+                    }
+                    if (means.isEmpty()) return fail("No bank returned three complete samples.")
+                    return ElmLiveDataResult(true, "Three samples", trimPoint = TrimPoint(speeds.average().toInt(),temp,means))
                 }
                 val supported = mutableSetOf<Int>()
                 for (base in listOf(0,32,64)) {
@@ -469,3 +507,5 @@ internal fun describeLive(d: Map<Int,IntArray>): ElmLiveDataResult {
     }
     return ElmLiveDataResult(true,"Sequential readings • supported values only",rpm,coolant,volts,rows,tips)
 }
+
+data class TrimPoint(val rpm: Int, val coolant: Int, val banks: Map<Int,Double>)
