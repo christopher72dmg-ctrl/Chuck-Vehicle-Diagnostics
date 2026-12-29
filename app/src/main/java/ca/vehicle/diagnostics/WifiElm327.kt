@@ -201,7 +201,15 @@ object WifiElm327 {
 
     // Mode 03 only reads stored emissions-related trouble codes. No clear/reset command is sent.
     @Synchronized
-    fun readStoredCodes(context: Context): ElmTroubleCodeResult {
+    fun readStoredCodes(context: Context) = storedCodeSession(context, null)
+
+    @Synchronized
+    fun clearEmissionsCodes(context: Context, confirmed: List<String>): ElmTroubleCodeResult {
+        if (confirmed.isEmpty()) return ElmTroubleCodeResult(false, "Scan for codes first.")
+        return storedCodeSession(context, confirmed)
+    }
+
+    private fun storedCodeSession(context: Context, confirmed: List<String>?): ElmTroubleCodeResult {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = cm.allNetworks.firstOrNull {
             cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
@@ -229,9 +237,29 @@ object WifiElm327 {
 
                     val response = exchange(reader, output, "03", timeoutMs = 15000)
                     val protocol = if ("43" in response) exchange(reader, output, "ATDPN").trim().uppercase().removePrefix("A") else ""
-                    return parseStoredCodes(response, protocol)
+                    val current = parseStoredCodes(response, protocol)
+                    if (confirmed == null) return current
+                    if (!current.success || current.codes.toSet() != confirmed.toSet())
+                        return ElmTroubleCodeResult(false, "Scan changed or could not be verified. Nothing sent. Read codes again.")
+                    val rpm = exchange(reader, output, "010C", 5000).replace(" ", "").uppercase()
+                    if (!rpm.matches(Regex("(410C0000)+")))
+                        return ElmTroubleCodeResult(false, "Zero RPM not confirmed. Park with ignition on and engine off, then rescan.")
+                    // Send once. Never retry on another port after an uncertain response.
+                    val reply = exchange(reader, output, "04", 12000).replace(" ", "").uppercase()
+                    if (!reply.matches(Regex("(44)+"))) {
+                        val reason = if (reply.startsWith("7F04")) "ECU rejected the request or did not complete it." else "Clear not confirmed."
+                        return ElmTroubleCodeResult(false, "$reason Read codes again. Reply: ${reply.take(64)}")
+                    }
+                    Thread.sleep(1000)
+                    val after = parseStoredCodes(exchange(reader, output, "03", 12000), protocol)
+                    return when {
+                        !after.success -> ElmTroubleCodeResult(false, "Clear acknowledged. Rescan failed. Read codes again.")
+                        after.codes.isEmpty() -> ElmTroubleCodeResult(true, "Clear acknowledged. No stored emissions codes on rescan.")
+                        else -> after.copy(message = "Clear acknowledged. Codes still reported on rescan:")
+                    }
                 }
             } catch (e: Exception) {
+                if (confirmed != null) return ElmTroubleCodeResult(false, "Connection lost. Clear status unknown. Read codes again.")
                 lastError = "Port $port code-read error: ${e.message ?: "connection error"}"
             }
         }
@@ -357,7 +385,7 @@ object WifiElm327 {
                 break
             }
         }
-        if (command == "03") return "Incomplete reply (timeout)"
+        if (command in listOf("03", "04", "010C")) return "Incomplete reply (timeout)"
         return result.toString().trim()
     }
 }
